@@ -632,6 +632,17 @@ test('operator notes mark bound Sessions locally and follow note edits without t
 
   await runtime.applyOps([{ op: 'label.set', key: 'user:zhangsan', label: '' }]);
   assert.deepEqual(await read(), { owners: {} }, 'no note means no marker');
+
+  // An administrator's /session switch is marked too: by note, else by role,
+  // and joined with the binding's note when both point at one Session.
+  const live = runtime.current();
+  assert.ok(live, 'the bridge is running');
+  live.adminSelections = () => [{ user: 'root', sessionId: 'session-1' }, { user: 'boss', sessionId: 'session-2' }];
+  await runtime.applyOps([
+    { op: 'label.set', key: 'user:zhangsan', label: '小胖' },
+    { op: 'label.set', key: 'user:root', label: '董宇' },
+  ]);
+  assert.deepEqual(await read(), { owners: { 'session-1': '小胖 · 董宇', 'session-2': '管理员' } });
   await runtime.stop();
 }));
 
@@ -658,23 +669,6 @@ test('authorizing a sender greets them once through the live bridge', () => with
   assert.match(greeting, /管理员已授权，可以开始使用了/);
   assert.match(greeting, /\/help/);
   assert.match(greeting, /默认分组/);
-  await runtime.stop();
-}));
-
-test('archiving a member Session through the store route clears the binding', () => withHome(async () => {
-  const { ctx } = hostWithServices();
-  const runtime = createRuntime({
-    ctx, journal: memoryJournal(), log: silent, config: Config({}),
-    createClient: () => fakeClient(),
-  });
-  await runtime.start();
-  await runtime.store.create('user', 'alice', { groupId: 'default' });
-  await runtime.store.update('user:alice', { sessionId: 's1' });
-
-  const result = await runtime.applyOps([{ op: 'member.archive', key: 'user:alice' }]);
-  assert.equal(result.ok, true, result.error);
-  assert.deepEqual(ctx.registry.archivedCalls, [{ sessionId: 's1', options: { stopActivity: true } }]);
-  assert.equal(runtime.store.get('user:alice').sessionId, '');
   await runtime.stop();
 }));
 

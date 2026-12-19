@@ -263,7 +263,6 @@ export interface GroupSessionMemory {
   readonly sessionId: string;
   /** Configured Workspace when remembered; a Workspace edit invalidates it. */
   readonly workspace: string;
-  readonly selection?: ModelSelection;
 }
 
 /** One authorized WeCom principal: its group membership and its Session. */
@@ -275,8 +274,6 @@ export interface BindingRecord {
   readonly groupId: string;
   /** Bound Session id; empty means "create one on the next message". */
   readonly sessionId: string;
-  /** Explicit model for this Session only; replacements use group defaults. */
-  readonly sessionSelection?: ModelSelection;
   /** At most one remembered Session per existing group, scoped to this principal. */
   readonly sessionsByGroup?: Readonly<Record<string, GroupSessionMemory>>;
   readonly createdAt: number;
@@ -307,8 +304,6 @@ export interface GroupMemberView {
   readonly sessionRunning: boolean;
   /** Model of the Session's latest request, when DSH reports one. */
   readonly sessionModel?: ModelSelection;
-  /** Configured model for the next request, including a per-Session override. */
-  readonly sessionSelection?: ModelSelection;
   /** Agent preset the bound Session runs, when DSH reports one. */
   readonly sessionPreset?: string;
   /** Permission preset the bound Session runs under right now, when DSH reports one. */
@@ -484,33 +479,9 @@ export type StoreOp =
       readonly sessionId?: string;
     };
   }
-  | {
-    /** Edit only this exact bound Session; a stale page cannot target its replacement. */
-    readonly op: 'member.model';
-    readonly key: string;
-    readonly sessionId: string;
-    readonly selection: ModelSelection;
-  }
-  | {
-    /**
-     * Set the Workspace access of this exact bound Session. Applied to the DSH
-     * Session itself, which is where the value lives: it is not stored here.
-     */
-    readonly op: 'member.permission';
-    readonly key: string;
-    readonly sessionId: string;
-    readonly permission: PermissionMode;
-  }
   /** Set one authorized person's automatic-notice preference. */
   | { readonly op: 'notify.set'; readonly userId: string; readonly mode: NotifyMode }
   | { readonly op: 'member.remove'; readonly key: string }
-  /**
-   * Archive the member's bound Session and clear the binding, so the next
-   * message creates a fresh Session from the group's defaults. Archiving is
-   * what DSH offers instead of deletion: the Session stops being resumed, its
-   * context no longer reaches any request.
-   */
-  | { readonly op: 'member.archive'; readonly key: string }
   /**
    * Set (or clear) a person's 备注. Independent of membership: an
    * administrator who is in no group still has a name, and the note survives

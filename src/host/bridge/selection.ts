@@ -14,6 +14,8 @@ export interface SelectionStore {
   clear(chat: string, user: string): void;
   /** Invalidate all switches for a re-assigned chat. */
   clearChat(chat: string): void;
+  /** Every live switch, oldest first (for the page's display-only Session markers). */
+  entries(): readonly { readonly chat: string; readonly user: string; readonly sessionId: string }[];
 }
 
 export function createSelectionStore(maxEntries = 500): SelectionStore {
@@ -31,5 +33,9 @@ export function createSelectionStore(maxEntries = 500): SelectionStore {
     clearChat(chat) {
       for (const k of selected.keys()) if (k.startsWith(`${chat}\0`)) selected.delete(k);
     },
+    entries: () => [...selected].map(([k, sessionId]) => {
+      const [chat = '', user = ''] = k.split('\0');
+      return { chat, user, sessionId };
+    }),
   };
 }

@@ -10,7 +10,7 @@ import { useCallback, useEffect, useRef, useState } from 'react';
 import { Tooltip } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { ShareCandidate, ShareRecipient, ShareReplyResponse } from '../../shared/protocol.ts';
 import { IconPaperPlane } from './icons.tsx';
-import { Dialog } from './ui.tsx';
+import { AdminBadge, Dialog } from './ui.tsx';
 
 export interface ShareActionInjected {
   share(messageId: string, recipient?: ShareRecipient): Promise<ShareReplyResponse>;
@@ -120,7 +120,7 @@ export function ShareToWecom({ messageId, share }: ShareActionProps) {
                 onClick={() => { setCandidates(null); send({ kind: row.kind, id: row.id }); }}
               >
                 <span className="wcb-row-title">{row.label}</span>
-                <span className="wcb-picker-hint">{row.admin ? '管理员' : row.kind === 'group' ? '群聊' : '成员'}</span>
+                {row.admin ? <AdminBadge /> : <span className="wcb-picker-hint">{row.kind === 'group' ? '群聊' : '成员'}</span>}
               </button>
             ))}
           </div>

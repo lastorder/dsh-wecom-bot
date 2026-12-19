@@ -139,7 +139,7 @@ export function createRouter(options: RouterOptions): Router {
       const selection = provisioner.desired(group);
       if (!selection) return;
       for (const binding of store.inGroup(groupId)) {
-        if (!binding.sessionId || binding.sessionSelection) continue;
+        if (!binding.sessionId) continue;
         try {
           await provisioner.applyModel(binding.sessionId, selection);
         } catch (error) {

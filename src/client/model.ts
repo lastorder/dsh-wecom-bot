@@ -189,12 +189,6 @@ export function effortsFor(
   return choice?.efforts ?? [];
 }
 
-export function modelLabel(catalog: ModelCatalogView | null | undefined, selection: ModelSelection | undefined): string {
-  if (!selection) return '';
-  const choice = catalog?.choices.find(item => item.provider === selection.provider && item.model === selection.model);
-  return choice ? choiceLabel(choice) : `${selection.provider}/${selection.model}`;
-}
-
 /** A model's display name without its id, for space-tight rows. */
 export function modelName(catalog: ModelCatalogView | null | undefined, selection: ModelSelection | undefined): string {
   if (!selection) return '';
@@ -321,16 +315,21 @@ export function needsRiskAcknowledgement(mode: string): boolean {
 }
 
 export interface GroupFact {
-  readonly key: string;
+  readonly key: 'workspace' | 'permission' | 'model' | 'preset';
   readonly label: string;
   readonly value: string;
-  readonly title?: string;
+  /** The full fact for the tooltip: label, value and what the line leaves out. */
+  readonly title: string;
+  /** `warn` for Full access, which DSH itself marks as a risk. */
+  readonly tone?: 'warn';
 }
 
 /**
- * The facts a group owns, in the order its overview names them. A model or
- * preset the group leaves to DSH is marked so with the name it resolves to,
- * and an unset effort reads 默认 instead of vanishing.
+ * The facts a group owns, in the order its one-line overview names them:
+ * where and with what access, then how (model with its effort, preset). A
+ * model or preset the group leaves to DSH is marked so with the name it
+ * resolves to; an unset effort is left out of the line and read as 默认 in the
+ * tooltip.
  */
 export function groupFacts(
   group: GroupView,
@@ -341,13 +340,21 @@ export function groupFacts(
     ? (effortLabel(catalog, {
       provider: group.effectiveProvider, model: group.effectiveModel, reasoningEffort: group.reasoningEffort,
     }) || group.reasoningEffort)
-    : '默认';
+    : '';
+  const model = groupModelSummary(catalog, group);
+  const permission = permissionLabel(group.permission);
+  const preset = presetSummaryLabel(presets, group.preset);
   return [
-    { key: 'workspace', label: '工作区', value: group.workspaceTitle, title: group.workspacePath },
-    { key: 'model', label: '模型', value: groupModelSummary(catalog, group) },
-    { key: 'effort', label: '推理等级', value: effort },
-    { key: 'preset', label: 'Agent 预设', value: presetSummaryLabel(presets, group.preset) },
-    { key: 'permission', label: '工作区权限', value: permissionLabel(group.permission) },
+    { key: 'workspace', label: '工作区', value: group.workspaceTitle, title: `工作区：${group.workspaceTitle}\n${group.workspacePath}` },
+    {
+      key: 'permission', label: '工作区权限', value: permission, title: `工作区权限：${permission}`,
+      ...(needsRiskAcknowledgement(group.permission) ? { tone: 'warn' as const } : {}),
+    },
+    {
+      key: 'model', label: '模型', value: [model, effort].filter(Boolean).join(' · '),
+      title: `模型：${model}\n推理等级：${effort || '默认'}`,
+    },
+    { key: 'preset', label: 'Agent 预设', value: preset, title: `Agent 预设：${preset}` },
   ];
 }
 
@@ -441,19 +448,4 @@ export function setNotifyMode(userId: string, mode: NotifyMode): StoreOp {
 
 export function removeMember(key: string): StoreOp {
   return { op: 'member.remove', key };
-}
-
-/** Change only the member's current Session; a stale Session id is refused by the Host. */
-export function setMemberModel(key: string, sessionId: string, selection: ModelSelection): StoreOp {
-  return { op: 'member.model', key, sessionId, selection };
-}
-
-/** Put one member's bound Session under a Workspace access mode. */
-export function setMemberPermission(key: string, sessionId: string, permission: PermissionMode): StoreOp {
-  return { op: 'member.permission', key, sessionId, permission };
-}
-
-/** Archive one member's Session; the next message creates a fresh one. */
-export function archiveMember(key: string): StoreOp {
-  return { op: 'member.archive', key };
 }

@@ -104,7 +104,7 @@ export function scratchDirectory() {
 
 export const TEST_WORKSPACE_PATH = join(scratchRoot, 'workspace');
 
-/** Catalog payload DSH's `sessionController.modelCatalog()` answers with. */
+/** Catalog payload DSH's `modelController.catalog()` answers with. */
 export const fakeModelCatalog = {
   default: { provider: 'deepseek-account', model: 'deepseek-chat' },
   routableProviders: ['deepseek-account'],
@@ -164,12 +164,13 @@ export function fakeWorkspaceRegistry(workspaces = [], archived = [], pinned = [
 export function fakeHost({
   sessions, workspaces, archived = [], pinned = [], defaultModel, compactResult, compactError,
   compactScope = 'preset', sessionTitle = true, permissionPresets = true, permissionError,
-  fileUploads = true,
+  fileUploads = true, listContext = false,
 } = {}) {
   const handlers = new Map();
   const prompts = [];
   const cancels = [];
   const listCalls = [];
+  const projectionReads = [];
   const creates = [];
   const selections = [];
   const defaultSaves = [];
@@ -192,6 +193,8 @@ export function fakeHost({
     currentSelection: () => ({ ...currentDefault }),
     async saveSelection(next) { defaultSaves.push({ ...next }); currentDefault = { ...next }; },
   };
+  // DSH ≥ 0.2.2 answers the catalog from this service, not from sessionController.
+  const modelController = { async catalog() { return fakeModelCatalog; } };
   const compactionService = {
     async compactNow(agent, signal) {
       compactions.push({ agent, aborted: signal.aborted });
@@ -252,13 +255,14 @@ export function fakeHost({
     get: name => (name === 'compaction' && compactScope !== 'none' ? compactionService : ctx.get(name)),
   };
   const ctx = {
-    handlers, prompts, cancels, listCalls, creates, selections, defaultSaves, compactions,
+    handlers, prompts, cancels, listCalls, projectionReads, creates, selections, defaultSaves, compactions,
     agentResolutions, renames, titleRefreshes, permissionSets, liveAgents, liveSessions, rows, registry, defaultModelService,
     uploadedFiles, fileUploadService,
     on(name, fn) { handlers.set(name, fn); return () => { if (handlers.get(name) === fn) handlers.delete(name); }; },
     get(name) {
       if (name === 'workspaceRegistry') return registry;
       if (name === 'agentDefaultModel') return defaultModelService;
+      if (name === 'modelController') return modelController;
       if (name === 'agents') return { get: id => liveAgents.get(id) };
       if (name === 'sessions') return sessionStore;
       if (name === 'permissionPresets') return permissionPresets ? permissionService : undefined;
@@ -285,7 +289,25 @@ export function fakeHost({
         return { accepted: true };
       },
       cancel(request) { cancels.push(request); return { accepted: true }; },
-      async list(request, signal) { listCalls.push({ request, signal }); return { items: rows }; },
+      // DSH >= 0.2.2 leaves `contextPressure` out of list summaries (`listContext`
+      // restores the older behaviour); it is read per Session through `projections`.
+      async list(request, signal) {
+        listCalls.push({ request, signal });
+        if (listContext) return { items: rows };
+        return {
+          items: rows.map(row => {
+            const values = row.projections?.values;
+            if (!values || !('contextPressure' in values)) return row;
+            const { contextPressure: _omitted, ...rest } = values;
+            return { ...row, projections: { ...row.projections, values: rest } };
+          }),
+        };
+      },
+      async projections(request) {
+        projectionReads.push(request.sessionId);
+        const row = rows.find(item => item.sessionId === request.sessionId);
+        return row ? { kind: 'sequenced', asOfSeq: 1, values: { ...(row.projections?.values ?? {}) } } : null;
+      },
       async create(request) {
         creates.push(request);
         const workspace = request.workspaceId ? registry?.get(request.workspaceId) : undefined;
@@ -311,7 +333,6 @@ export function fakeHost({
         }
         return { selected };
       },
-      async modelCatalog() { return fakeModelCatalog; },
       async resolveAgent(sessionId) {
         agentResolutions.push(sessionId);
         // The Agent carries its own context: a preset-owned service (compaction)

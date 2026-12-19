@@ -2,7 +2,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
-  addGroup, addMember, archiveMember, deleteGroup, removeMember, setLabel, setMemberModel, setMemberPermission, setNotifyMode, setSettings, updateGroup, updateMember,
+  addGroup, addMember, deleteGroup, removeMember, setLabel, setNotifyMode, setSettings, updateGroup, updateMember,
 } from '../src/client/model.ts';
 import { isStoreOp } from '../dist/host/routes.js';
 
@@ -25,9 +25,6 @@ const SAMPLE_OPS = [
   updateMember('user:alice', { sessionId: 's1' }),
   updateMember('user:alice', { groupId: 'g1' }),
   removeMember('user:alice'),
-  archiveMember('user:alice'),
-  setMemberModel('user:alice', 's1', { provider: 'p', model: 'm' }),
-  setMemberPermission('user:alice', 's1', 'workspace-write'),
   setLabel('user:alice', '爱丽丝'),
   setLabel('user:alice', ''),
   setNotifyMode('alice', 'interactive'),
@@ -47,8 +44,8 @@ test('every op the page can build is accepted by the route', () => {
 test('every op variant is represented, so a new one cannot slip through', () => {
   const covered = new Set(SAMPLE_OPS.map(op => op.op));
   assert.deepEqual([...covered].sort(), [
-    'group.add', 'group.delete', 'group.update', 'label.set', 'member.add', 'member.archive',
-    'member.model', 'member.permission', 'member.remove', 'member.update', 'notify.set', 'settings.set',
+    'group.add', 'group.delete', 'group.update', 'label.set', 'member.add',
+    'member.remove', 'member.update', 'notify.set', 'settings.set',
   ]);
 });
 
@@ -60,8 +57,11 @@ test('junk is rejected before it reaches the store', () => {
     { op: 'member.add', groupId: 'default', kind: 'nonsense', id: 'x' },
     { op: 'member.add', kind: 'user', id: 'x' },
     { op: 'member.update', key: 'user:alice' },
-    { op: 'member.permission', key: 'user:alice', sessionId: 's1' }, { op: 'member.permission', key: 'user:alice', permission: 'read-only' },
-    { op: 'member.remove' }, { op: 'member.archive' }, { op: 'member.archive', key: 7 },
+    // Retired page edits: a member's Session is changed on its DSH page now.
+    { op: 'member.permission', key: 'user:alice', sessionId: 's1', permission: 'read-only' },
+    { op: 'member.model', key: 'user:alice', sessionId: 's1', selection: { provider: 'p', model: 'm' } },
+    { op: 'member.archive', key: 'user:alice' },
+    { op: 'member.remove' }, { op: 'member.remove', key: 7 },
     { op: 'label.set', key: 'user:alice' }, { op: 'label.set', label: 'x' },
     { op: 'label.set', key: 'user:alice', label: 42 },
     { op: 'group.add', name: 42 },

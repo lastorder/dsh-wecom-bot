@@ -10,7 +10,7 @@
  *   index.tsx        registration on the `settings.section` slot
  *                    (+ the assistant-actions share button, + display-only
  *                    Session-list owner notes)
- *   components/      one file per section (连接, 待授权, 用户分组 + 成员表, 管理员,
+ *   components/      one file per section (连接, 待授权, 用户分组 + 成员列表, 管理员,
  *                    高级设置), ui.tsx building blocks, icons.tsx DSH icons by name
  *   hooks.ts         Config form, credential and state-route bindings
  *   model.ts         pure draft/diff/validation/filter helpers
@@ -48,7 +48,14 @@ export function apply(ctx: ClientContext): void {
   // bundle-config registration is needed.
   ctx.effect(() => forms.whileServed([CONFIG_NAMESPACE], () => slots.inject('settings.section', () => slots.register(
     { name: 'settings.section', id: 'wecom-bot', order: 40, label: SETTINGS_SECTION_LABEL },
-    () => <SettingsPage scope={forms.get(CONFIG_NAMESPACE)} remote={remote} onOpenSession={openSession} />,
+    // Opening a Session leaves settings: close the panel (or return from the
+    // Plugins page) so the Session is not hidden behind it.
+    ({ close }: { close?: () => void }) => (
+      <SettingsPage
+        scope={forms.get(CONFIG_NAMESPACE)} remote={remote}
+        onOpenSession={sessionId => { openSession(sessionId); close?.(); }}
+      />
+    ),
   ))), 'wecom-bot: settings section');
   // Display-only owner notes in DSH's Session list. They are read from the
   // authenticated local route and never enter titles, prompts or WeCom messages.

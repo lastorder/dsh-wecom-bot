@@ -3,8 +3,8 @@ import test from 'node:test';
 import assert from 'node:assert/strict';
 import {
   advancedSlice, changedOperations, choiceLabel, contextLabel, displayPath, dshDefaultLabel, effortLabel,
-  effortsFor, formatTokens, groupModelSummary, modelKey, modelLabel, modelName, parseModelKey, personKey,
-  contextLevel, groupFacts, presetLabel, presetName, presetSummaryLabel, relativeTime, scopeSummary, sessionActivity, scopeIncludes, setLabel, setMemberModel, setSettings, settingsPatch,
+  effortsFor, formatTokens, groupModelSummary, modelKey, modelName, parseModelKey, personKey,
+  contextLevel, groupFacts, presetLabel, presetName, presetSummaryLabel, relativeTime, scopeSummary, sessionActivity, scopeIncludes, setLabel, setSettings, settingsPatch,
   storedFrom, toggle, toggleScope, updateMember, validateAdvanced, validateCredentials,
 } from '../src/client/model.ts';
 
@@ -117,8 +117,6 @@ test('model helpers round-trip the provider/model key and label the default', ()
   assert.deepEqual(parseModelKey(modelKey('p', 'm')), { provider: 'p', model: 'm' });
   assert.deepEqual(parseModelKey(''), { provider: '', model: '' });
   assert.equal(choiceLabel(CATALOG.choices[0]), 'Model（m）');
-  assert.equal(modelLabel(CATALOG, { provider: 'p', model: 'r' }), 'Reasoner（r）');
-  assert.equal(modelLabel(CATALOG, { provider: 'x', model: 'y' }), 'x/y');
   assert.equal(dshDefaultLabel(CATALOG), '跟随 DSH 默认模型（Model）', 'the id is left out where space is tight');
   assert.equal(modelName(CATALOG, { provider: 'p', model: 'r' }), 'Reasoner');
   assert.equal(modelName(CATALOG, { provider: 'x', model: 'y' }), 'y');
@@ -144,9 +142,6 @@ test('a group summary names the model it runs, and a member falls back to its We
   assert.equal(groupModelSummary(null, { ...GROUP, effectiveProvider: '', effectiveModel: '' }), 'DSH 默认');
   assert.equal(personKey('user', 'alice'), 'user:alice');
   assert.deepEqual(setLabel('user:alice', '爱丽丝'), { op: 'label.set', key: 'user:alice', label: '爱丽丝' });
-  assert.deepEqual(setMemberModel('user:alice', 'session-1', { provider: 'p', model: 'r', reasoningEffort: 'low' }), {
-    op: 'member.model', key: 'user:alice', sessionId: 'session-1', selection: { provider: 'p', model: 'r', reasoningEffort: 'low' },
-  });
   assert.deepEqual(updateMember('user:alice', { groupId: 'g1' }), {
     op: 'member.update', key: 'user:alice', patch: { groupId: 'g1' },
   });
@@ -215,14 +210,17 @@ test('list helpers toggle and shorten paths and times', () => {
   assert.equal(relativeTime(undefined), '');
 });
 
-test('a group overview names its five facts, and the table its live state', () => {
+test('a group overview names its five facts, and a member row its live state', () => {
   const facts = groupFacts({ ...GROUP, reasoningEffort: 'low', effectiveReasoningEffort: 'low', preset: '' }, CATALOG, PRESETS);
   assert.deepEqual(facts.map(fact => [fact.label, fact.value]), [
-    ['工作区', '企业微信'], ['模型', 'Reasoner'], ['推理等级', '低'], ['Agent 预设', '标准模式（DSH 默认）'],
-    ['工作区权限', '仅可查看'],
+    ['工作区', '企业微信'], ['工作区权限', '仅可查看'], ['模型', 'Reasoner · 低'],
+    ['Agent 预设', '标准模式（DSH 默认）'],
   ]);
-  assert.equal(groupFacts({ ...GROUP, permission: 'danger-full-access' }, CATALOG, PRESETS)[4].value, '完全权限');
-  assert.equal(groupFacts(GROUP, CATALOG, PRESETS)[2].value, '默认', 'an unset effort reads 默认 instead of vanishing');
+  assert.ok(facts[2].title.includes('推理等级：低'));
+  assert.equal(groupFacts({ ...GROUP, permission: 'danger-full-access' }, CATALOG, PRESETS)[1].value, '完全权限');
+  const unset = groupFacts(GROUP, CATALOG, PRESETS)[2];
+  assert.equal(unset.value, 'Reasoner', 'an unset effort stays off the one-line overview');
+  assert.ok(unset.title.includes('推理等级：默认'), 'and reads 默认 in the tooltip');
   assert.equal(sessionActivity({ sessionState: 'bound', sessionRunning: true }), '运行中');
   assert.equal(sessionActivity({ sessionState: 'bound', sessionRunning: false }), '空闲');
   assert.equal(sessionActivity({ sessionState: 'blank', sessionRunning: false }), '待使用');

@@ -156,37 +156,6 @@ test('group edits refuse a mode DSH does not know', async t => {
   assert.match(result.error, /没有这个权限模式/);
 });
 
-test('a member edit targets only the exact bound Session and is never stored on the membership', async t => {
-  const f = await fixture(t);
-  await f.store.create('user', 'alice', { groupId: 'default' });
-  await f.store.create('user', 'bob', { groupId: 'default' });
-  await f.store.update('user:alice', { sessionId: 'session-a' });
-  await f.store.update('user:bob', { sessionId: 'session-b' });
-  f.states.set('session-a', { state: 'bound' });
-  f.states.set('session-b', { state: 'bound' });
-  const edit = (key, sessionId, permission) => f.apply([{ op: 'member.permission', key, sessionId, permission }]);
-
-  assert.equal((await edit('user:alice', 'session-a', 'workspace-write')).ok, true);
-  assert.deepEqual(f.sets, [{ sessionId: 'session-a', mode: 'workspace-write' }], 'bob is untouched');
-  assert.equal(f.store.group('default').permission, 'read-only', 'and so is the group');
-  assert.equal('sessionPermission' in f.store.get('user:alice'), false);
-
-  f.sets.length = 0;
-  for (const [key, sessionId, permission, pattern] of [
-    ['user:alice', 'session-b', 'workspace-write', /已变化/],
-    ['user:nobody', 'session-a', 'workspace-write', /已变化/],
-    ['nope', 'session-a', 'workspace-write', /无法识别/],
-    ['user:alice', 'session-a', 'root', /工作区权限只能是/],
-  ]) {
-    const result = await edit(key, sessionId, permission);
-    assert.equal(result.ok, false, `${key} ${sessionId} ${permission}`);
-    assert.match(result.error, pattern);
-  }
-  f.states.set('session-a', { state: 'archived' });
-  assert.match((await edit('user:alice', 'session-a', 'read-only')).error, /已不可用/);
-  assert.deepEqual(f.sets, [], 'a refused edit never reaches DSH');
-});
-
 test('the view reports the access each Session runs under, live from DSH', async t => {
   const f = await fixture(t);
   await f.store.create('user', 'alice', { groupId: 'default' });

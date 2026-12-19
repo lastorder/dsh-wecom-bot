@@ -180,7 +180,6 @@ function mount({
         // page polls, rather than the write's own answer.
         for (const op of ops) {
           if (op.op === 'settings.set') current = { ...current, settings: { ...current.settings, ...op.patch } };
-          if (op.op === 'member.model') current = { ...current, routing: { ...current.routing, groups: current.routing.groups.map(group => ({ ...group, members: group.members.map(member => member.key === op.key ? { ...member, sessionSelection: op.selection, sessionModel: op.selection } : member) })) } };
         }
         body = { ok: true, routing: current.routing, settings: current.settings, ...(added ? { createdGroupId: 'g-new' } : {}) };
       }
@@ -256,7 +255,8 @@ function mount({
 
 async function render(harness) {
   // What DSH's `settings.section.view` factory passes to a section entry.
-  const element = harness.registration.component({ id: 'wecom-bot', close() {} });
+  harness.closed = 0;
+  const element = harness.registration.component({ id: 'wecom-bot', close() { harness.closed++; } });
   let renderer;
   await act(async () => { renderer = TestRenderer.create(element); });
   await act(async () => { await new Promise(resolve => setImmediate(resolve)); });
@@ -345,6 +345,11 @@ test('the DSH Session list shows the local operator note as a marker, not in the
   assert.match(text(renderer.toJSON()), /小胖/);
   assert.equal(renderer.toJSON().props['aria-label'], '会话标记：小胖');
   assert.equal(renderer.toJSON().props.title, '标记：小胖');
+  // The plugin's own mark leads the name; it is display only (DSH has no way to open one Settings section from a row).
+  const pill = renderer.root;
+  assert.equal(pill.findAll(node => node.type === 'svg').length, 1, 'one plugin mark before the name');
+  assert.ok(pill.findAll(node => node.props?.className === 'wcb-session-owner-icon').length === 1);
+  assert.equal(pill.findAll(node => node.type === 'button' || node.type === 'a').length, 0, 'and it is not a link');
 
   let blank;
   await act(async () => {
@@ -360,13 +365,14 @@ test('the DSH Session list shows the local operator note as a marker, not in the
   });
   for (let i = 0; i < 2; i++) await flush();
   assert.equal(text(hoverRenderer.toJSON()), '用户：小胖');
+  assert.equal(hoverRenderer.root.findAll(node => node.type === 'svg').length, 1, 'the hover card carries the mark too');
 
   renderer.unmount();
   blank.unmount();
   hoverRenderer.unmount();
 });
 
-test('the page shows five sections and keeps every group collapsed until it is clicked', async () => {
+test('the page shows five sections and lists every group\'s members until its header folds them', async () => {
   const harness = mount();
   const renderer = await render(harness);
   const root = renderer.root;
@@ -377,24 +383,26 @@ test('the page shows five sections and keeps every group collapsed until it is c
   for (const title of ['连接', '待授权', '用户分组', '管理员', '高级设置']) assert.ok(all.includes(title), title);
   assert.equal(all.includes('访问范围'), false, 'the access-scope card is gone');
   assert.equal(all.includes('会话绑定'), false, 'bindings became group members');
-  assert.equal(all.includes('默认 Workspace 与模型'), false, 'it merged into 用户分组');
+  assert.equal(all.includes('在 DSH 会话页中修改'), true, 'the section says where a Session is adjusted');
 
-  // Summaries are visible while collapsed; the editors are not.
+  // Members are listed from the start; the editors are not.
   assert.ok(all.includes('默认分组'));
   assert.ok(all.includes('朋友'));
-  assert.ok(all.includes('1 位成员'), 'the collapsed group header counts its members');
+  assert.ok(all.includes('1 位成员'), 'the group header counts its members');
+  assert.ok(all.includes('爱丽丝'), 'a member is listed by its note without a click');
   assert.equal(queryByLabel(root, '默认分组 的名称'), undefined);
-  assert.equal(queryByLabel(root, 'alice 的备注'), undefined);
-
-  // Opening one group reveals its members — not its Workspace/model controls,
-  // which only appear once 编辑 is pressed on that group's row.
-  await act(async () => { buttonWithText(root, '默认分组').props.onClick(); });
-  assert.ok(text(renderer.toJSON()).includes('爱丽丝'), 'a member is listed by its note');
-  assert.equal(queryByLabel(root, '默认分组 的名称'), undefined, 'the config waits for 编辑');
-  assert.equal(queryByLabel(root, '默认分组 的模型'), undefined);
   assert.equal(queryByLabel(root, 'alice 的备注'), undefined, 'member details wait for a click');
-  const edited = await act(async () => { buttonByLabel(root, '编辑 默认分组').props.onClick(); });
-  assert.ok(edited !== undefined || true);
+
+  // The header folds the members away, and brings them back.
+  const toggle = () => root.find(node => node.type === 'button' && node.props.className === 'wcb-group-toggle' && text(node).includes('默认分组'));
+  assert.equal(toggle().props['aria-expanded'], true);
+  await act(async () => { toggle().props.onClick(); });
+  assert.equal(toggle().props['aria-expanded'], false);
+  assert.equal(text(renderer.toJSON()).includes('爱丽丝'), false, 'folded');
+  await act(async () => { toggle().props.onClick(); });
+  assert.ok(text(renderer.toJSON()).includes('爱丽丝'));
+
+  await act(async () => { buttonByLabel(root, '编辑 默认分组').props.onClick(); });
   assert.ok(byLabel(root, '默认分组 的名称'));
   assert.ok(byLabel(root, '默认分组 的工作区'));
   assert.ok(byLabel(root, '默认分组 的模型'));
@@ -402,7 +410,6 @@ test('the page shows five sections and keeps every group collapsed until it is c
   assert.ok(byLabel(root, '默认分组 的 Agent 预设'));
   assert.equal(queryByLabel(root, '朋友 的名称'), undefined, 'the other group stays untouched');
   // The badge — and only the badge — opens the person details.
-  assert.equal(buttonByLabel(root, '爱丽丝 的详情').type, 'button');
   await act(async () => { buttonByLabel(root, '爱丽丝 的详情').props.onClick(); });
   assert.ok(byLabel(root, 'alice 的备注'));
   assert.ok(byLabel(root, 'alice 的所属分组'));
@@ -410,36 +417,36 @@ test('the page shows five sections and keeps every group collapsed until it is c
   renderer.unmount();
 });
 
-test('a collapsed group names its Workspace, model, effort and preset', async () => {
+test('a group names its Workspace, access, model with effort and preset on one line', async () => {
   const harness = mount();
   const renderer = await render(harness);
-  const lines = renderer.root.findAll(node => node.props?.className === 'wcb-kvs wcb-group-facts');
+  const lines = renderer.root.findAll(node => node.props?.className === 'wcb-fact-line');
   assert.equal(lines.length, 2, 'one overview per group');
   const factsOf = line => Object.fromEntries(
-    line.findAll(node => node.props?.className === 'wcb-kv').map(fact => [
-      text(fact.find(node => node.props?.className === 'wcb-kv-label')),
-      text(fact.find(node => node.props?.className === 'wcb-kv-value')),
+    line.findAll(node => node.props?.className === 'wcb-fact').map(fact => [
+      text(fact.find(node => node.props?.className === 'wcb-sr')),
+      text(fact.find(node => node.props?.className === 'wcb-fact-value')),
     ]),
   );
   const [following, set] = lines.map(factsOf);
-  // The same facts in the same order in every group.
-  assert.deepEqual(Object.keys(following), ['工作区', '模型', '推理等级', 'Agent 预设', '工作区权限']);
+  // The same facts in the same order in every group, labelled for screen readers.
+  assert.deepEqual(Object.keys(following), ['工作区', '工作区权限', '模型', 'Agent 预设']);
   // The default group follows DSH; the overview names what that resolves to.
   assert.deepEqual(following, {
     工作区: '企业微信',
-    模型: 'DeepSeek Chat（DSH 默认）',
-    推理等级: '默认',
-    'Agent 预设': '标准模式（DSH 默认）',
     工作区权限: '仅可查看',
+    模型: 'DeepSeek Chat（DSH 默认）',
+    'Agent 预设': '标准模式（DSH 默认）',
   });
-  // A group that sets them shows the values it sets, each under its own label.
+  // A group that sets them shows the values it sets; the effort rides with the model.
   assert.deepEqual(set, {
     工作区: 'dsh-wecom-bot',
-    模型: 'DeepSeek Reasoner',
-    推理等级: '高',
-    'Agent 预设': 'PTC 模式',
     工作区权限: '工作区内修改',
+    模型: 'DeepSeek Reasoner · 高',
+    'Agent 预设': 'PTC 模式',
   });
+  const model = lines[0].find(node => node.props?.['data-fact'] === 'model');
+  assert.ok(model.props.title.includes('推理等级：默认'), 'the tooltip names what the line leaves out');
   renderer.unmount();
 });
 
@@ -447,15 +454,12 @@ test('a person row names nobody by type: the badge colors a person from a group 
   const harness = mount();
   const renderer = await render(harness);
   const root = renderer.root;
-  await act(async () => { buttonWithText(root, '默认分组').props.onClick(); });
-  await act(async () => { buttonWithText(root, '朋友').props.onClick(); });
   const rows = root.findAll(node => node.props?.['data-kind'] === 'user' || node.props?.['data-kind'] === 'group');
   const kinds = rows.map(node => node.props['data-kind']);
   assert.ok(kinds.includes('user'), 'alice is a private chat');
   assert.ok(kinds.includes('group'), 'wrOgAAAA is a group chat');
   // Every person-ish row (two members, one refused sender) drops the type word.
-  const memberRows = root.findAll(node => (node.type === 'tr' && node.props.className === 'wcb-member-row')
-    || (node.type === 'li' && node.props.className === 'wcb-pending-row'));
+  const memberRows = root.findAll(node => node.type === 'li' && (node.props.className === 'wcb-member' || node.props.className === 'wcb-pending-row'));
   assert.ok(memberRows.length >= 3, `found ${memberRows.length} person rows`);
   for (const row of memberRows) {
     const line = text(row);
@@ -465,141 +469,68 @@ test('a person row names nobody by type: the badge colors a person from a group 
   renderer.unmount();
 });
 
-test('member facts align under semantic table headers and the bound Session opens its own dialog', async () => {
+const memberRow = (root, name) => root.find(node => node.type === 'li' && node.props.className === 'wcb-member' && text(node).includes(name));
+const sessionLink = root => root.find(node => node.type === 'button' && node.props.className === 'wcb-session-link');
+
+test('a member row is read-only: its Session opens in DSH, and the model and context are shown', async () => {
   const harness = mount();
   const renderer = await render(harness);
   const root = renderer.root;
-  await act(async () => { buttonWithText(root, '默认分组').props.onClick(); });
-  const table = root.find(node => node.type === 'table' && node.props['aria-label'] === '默认分组 的成员');
-  assert.deepEqual(table.findAllByType('th').map(text), ['成员', '会话', '模型', '推理等级', '工作区权限', '上下文']);
-  assert.ok(table.findAllByType('th').every(node => node.props.scope === 'col'));
-  const row = table.find(node => node.type === 'tr' && node.props.className === 'wcb-member-row');
-  assert.equal(row.findAllByType('td').length, 6);
+  const list = root.find(node => node.type === 'ul' && node.props['aria-label'] === '默认分组 的成员');
+  const row = memberRow(list, '爱丽丝');
   const line = text(row);
-  assert.ok(line.includes('爱丽丝'), 'the name');
-  assert.equal(line.includes('企业微信插件开发'), false, 'the full Session title no longer stretches the row');
-  const session = row.find(node => node.type === 'button' && node.props.title?.includes('Session ID'));
-  assert.equal(text(session), '运行中', 'the pill names the live state, not just that a Session exists');
-  assert.ok(session.props.title.includes('企业微信插件开发'));
-  assert.ok(session.props.title.includes('session-aaaa'));
+  assert.equal(row.findAllByType('select').length, 0, 'nothing on the row edits the Session');
+  assert.ok(line.includes('运行中'), 'the live state');
+  assert.ok(line.includes('企业微信插件开发'), 'the Session title is readable on the row');
+  assert.ok(line.includes('DeepSeek Reasoner · 高'), 'the model of its last request and its effort');
+  assert.ok(line.includes('仅可查看'), 'the permission is always on the row');
+  assert.equal(row.find(node => node.props?.['data-fact'] === 'permission').props['data-differs'], undefined, 'and not flagged while it matches the group');
+  assert.ok(line.includes('标准模式'), 'the Agent preset the Session runs');
+  // The same order as the group's own fact line (权限, 模型, Agent 预设), then the context.
+  const order = row.findAll(node => node.props?.['data-fact']).map(node => node.props['data-fact']);
+  assert.deepEqual([...new Set(order)], ['permission', 'model', 'preset']);
+  assert.ok(line.indexOf('仅可查看') < line.indexOf('DeepSeek Reasoner') && line.indexOf('DeepSeek Reasoner') < line.indexOf('标准模式') && line.indexOf('标准模式') < line.indexOf('6%'));
+  assert.ok(line.includes('6%'), 'and how full its context is');
+  assert.ok(row.find(node => node.props?.className === 'wcb-meter').props.title.includes('12.3k / 200k'));
+  assert.equal(text(renderer.toJSON()).includes('添加成员'), false, 'members are authorized from 待授权 only');
 
-  // The table only opens the identity; the dialog is where navigation lives.
-  await act(async () => { session.props.onClick(); });
-  const dialog = root.find(node => node.type === 'div' && node.props['aria-label'] === '爱丽丝 的会话');
-  assert.ok(text(dialog).includes('会话名称'));
-  assert.ok(text(dialog).includes('企业微信插件开发'), 'the full Session title is readable');
-  assert.ok(text(dialog).includes('会话 ID'));
-  assert.ok(text(dialog).includes('标准模式'), 'the preset the Session runs lives in its details');
-  assert.ok(text(dialog).includes('session-aaaa'));
-  assert.ok(text(dialog).includes('运行中'));
-  assert.deepEqual(harness.openedSessions, [], 'opening the dialog never navigates by itself');
-  await act(async () => { buttonByText(dialog, '打开会话').props.onClick(); });
+  const link = sessionLink(row);
+  assert.equal(link.props['aria-label'], '打开 爱丽丝 的会话「企业微信插件开发」');
+  assert.ok(link.props.title.includes('session-aaaa'));
+  await act(async () => { link.props.onClick(); });
   await flush();
-  assert.deepEqual(harness.openedSessions, ['session-aaaa']);
+  assert.deepEqual(harness.openedSessions, ['session-aaaa'], 'one click opens the Session in DSH');
+  assert.equal(harness.closed, 1, 'and leaves the Settings panel so the Session is visible');
   assert.equal(posts(harness).length, 0, 'navigation does not rebind or create a Session');
-  assert.ok(line.includes('DeepSeek Reasoner'), 'the model of its last request');
-  assert.ok(line.includes('高'), 'and the effort it uses');
-  assert.ok(line.includes('12.3k / 200k'), 'and how full its context is');
-  assert.equal(queryByLabel(root, 'alice 的会话选择'), undefined, 'a Session picker is gone');
-  assert.equal(line.includes('+ 添加成员'), false);
-  assert.equal(text(renderer.toJSON()).includes('添加成员'), false, 'members are authorized from 未授权用户 only');
-
-  // 归档 lives in the Session's details: a confirmation first, then the Host archives it.
-  await act(async () => { session.props.onClick(); });
-  await act(async () => { buttonByLabel(root, '归档 爱丽丝 的会话').props.onClick(); });
-  assert.ok(text(renderer.toJSON()).includes('归档后这个会话不再被继续'));
-  await act(async () => { await buttonByText(root, '确认归档').props.onClick(); });
-  await flush();
-  assert.deepEqual(posts(harness).at(-1), [{ op: 'member.archive', key: 'user:alice' }]);
   renderer.unmount();
 });
 
-const buttonByText = (root, label) => root.findAll(node => node.type === 'button' && text(node) === label)[0];
-
-async function openDefaultGroup(harness) {
+test('a member Session that runs under a different access than its group says so', async () => {
+  const harness = mount({ state: withMember({ sessionPermission: 'danger-full-access' }) });
   const renderer = await render(harness);
-  await act(async () => { buttonWithText(renderer.root, '默认分组').props.onClick(); });
-  return renderer;
-}
+  const row = memberRow(renderer.root, '爱丽丝');
+  const perm = row.find(node => node.props?.['data-fact'] === 'permission');
+  assert.equal(text(perm.find(node => node.props?.className === 'wcb-member-text')), '完全权限');
+  assert.equal(perm.props['data-differs'], '', 'flagged: it differs from the group');
+  assert.ok(perm.props.title.includes('与分组的「仅可查看」不同'));
+  assert.ok(text(row).includes('DeepSeek Reasoner · 高'));
+  renderer.unmount();
+});
 
 const withMember = patch => ({ ...STATE, routing: { ...STATE.routing, groups: [
   { ...STATE.routing.groups[0], members: [{ ...STATE.routing.groups[0].members[0], ...patch }] }, STATE.routing.groups[1],
 ] } });
 
-test('member model changes target only the captured current Session and reset the old effort', async () => {
-  const harness = mount();
-  const renderer = await openDefaultGroup(harness);
-  const root = renderer.root;
-  const picker = byLabel(root, 'alice 当前会话的模型');
-  assert.equal(picker.props.value, 'deepseek-account\u0000deepseek-reasoner');
-  await act(async () => { picker.props.onChange({ target: { value: 'deepseek-account\u0000deepseek-chat' } }); });
-  await flush();
-  assert.deepEqual(posts(harness), [[{ op: 'member.model', key: 'user:alice', sessionId: 'session-aaaa', selection: { provider: 'deepseek-account', model: 'deepseek-chat' } }]]);
-  assert.equal(byLabel(root, 'alice 当前会话的模型').props.value, 'deepseek-account\u0000deepseek-chat', 'configured selection supersedes last-used metadata');
-  assert.equal(byLabel(root, 'alice 当前会话的推理等级').props.disabled, true);
-  renderer.unmount();
-});
-
-test('member effort changes preserve that Session model and can reset to default', async () => {
-  const harness = mount();
-  const renderer = await openDefaultGroup(harness);
-  const root = renderer.root;
-  await act(async () => { byLabel(root, 'alice 当前会话的推理等级').props.onChange({ target: { value: 'low' } }); });
-  await flush();
-  assert.deepEqual(posts(harness).at(-1), [{ op: 'member.model', key: 'user:alice', sessionId: 'session-aaaa', selection: { provider: 'deepseek-account', model: 'deepseek-reasoner', reasoningEffort: 'low' } }]);
-  assert.equal(byLabel(root, 'alice 当前会话的推理等级').props.value, 'low');
-  await act(async () => { byLabel(root, 'alice 当前会话的推理等级').props.onChange({ target: { value: '' } }); });
-  await flush();
-  assert.deepEqual(posts(harness).at(-1)[0].selection, { provider: 'deepseek-account', model: 'deepseek-reasoner' });
-  renderer.unmount();
-});
-
-test('same model or effort choices are no-ops', async () => {
-  const harness = mount();
-  const renderer = await openDefaultGroup(harness);
-  const root = renderer.root;
-  await act(async () => { byLabel(root, 'alice 当前会话的模型').props.onChange({ target: { value: 'deepseek-account\u0000deepseek-reasoner' } }); });
-  await act(async () => { byLabel(root, 'alice 当前会话的推理等级').props.onChange({ target: { value: 'high' } }); });
-  await flush();
-  assert.deepEqual(posts(harness), []);
-  renderer.unmount();
-});
-
-test('member writes disable controls and ignore duplicate pre-render changes', async () => {
-  let release;
-  const harness = mount({ postGate: new Promise(resolve => { release = resolve; }) });
-  const renderer = await openDefaultGroup(harness);
-  const root = renderer.root;
-  const change = byLabel(root, 'alice 当前会话的模型').props.onChange;
-  await act(async () => { change({ target: { value: 'deepseek-account\u0000deepseek-chat' } }); change({ target: { value: 'deepseek-account\u0000deepseek-chat' } }); });
-  assert.equal(posts(harness).length, 1);
-  assert.equal(byLabel(root, 'alice 当前会话的模型').props.disabled, true);
-  assert.equal(buttonByLabel(root, '爱丽丝 的详情').props.disabled, true);
-  release(); await flush();
-  assert.equal(byLabel(root, 'alice 当前会话的模型').props.disabled, false);
-  renderer.unmount();
-});
-
-test('model failures remain next to the picker without showing an unsaved selection', async () => {
-  const harness = mount({ postError: '成员已切换会话，请刷新。' });
-  const renderer = await openDefaultGroup(harness);
-  const root = renderer.root;
-  await act(async () => { byLabel(root, 'alice 当前会话的模型').props.onChange({ target: { value: 'deepseek-account\u0000deepseek-chat' } }); });
-  await flush();
-  assert.equal(byLabel(root, 'alice 当前会话的模型').props.disabled, false);
-  assert.equal(byLabel(root, 'alice 当前会话的模型').props.value, 'deepseek-account\u0000deepseek-reasoner');
-  assert.ok(text(root.findByType('table')).includes('成员已切换会话，请刷新。'));
-  renderer.unmount();
-});
+const buttonByText = (root, label) => root.findAll(node => node.type === 'button' && text(node) === label)[0];
 
 test('the person dialog has one current group selector and no duplicated Session facts', async () => {
   const harness = mount();
-  const renderer = await openDefaultGroup(harness);
+  const renderer = await render(harness);
   const root = renderer.root;
   await act(async () => { buttonByLabel(root, '爱丽丝 的详情').props.onClick(); });
   const dialog = root.find(node => node.type === 'div' && node.props.role === 'dialog');
   assert.ok(text(dialog).includes('企业微信 ID'));
-  for (const duplicate of ['企业微信插件开发', 'DeepSeek Reasoner', '12.3k / 200k', '移动到分组']) assert.equal(text(dialog).includes(duplicate), false, duplicate);
+  for (const duplicate of ['企业微信插件开发', 'DeepSeek Reasoner', '6%', '移动到分组']) assert.equal(text(dialog).includes(duplicate), false, duplicate);
   assert.equal(dialog.findAllByType('select').length, 2, 'the group selector plus the notice preference');
   assert.equal(byLabel(dialog, 'alice 的企业微信通知偏好').props.value, 'all');
   assert.equal(dialog.findAll(node => node.type === 'select' && node.props['aria-label'] === 'alice 的所属分组').length, 1,
@@ -616,7 +547,7 @@ test('the person dialog has one current group selector and no duplicated Session
 
 test('group move failures appear inside the open person dialog', async () => {
   const harness = mount({ postError: '分组不存在。' });
-  const renderer = await openDefaultGroup(harness);
+  const renderer = await render(harness);
   const root = renderer.root;
   await act(async () => { buttonByLabel(root, '爱丽丝 的详情').props.onClick(); });
   await act(async () => { byLabel(root, 'alice 的所属分组').props.onChange({ target: { value: 'g1' } }); });
@@ -627,14 +558,14 @@ test('group move failures appear inside the open person dialog', async () => {
   renderer.unmount();
 });
 
-test('unusable Sessions offer neither navigation nor model editing', async () => {
+test('a member without a usable Session says the next message creates one, and offers no link', async () => {
   for (const sessionState of ['auto', 'missing', 'archived', 'unusable']) {
     const harness = mount({ state: withMember({ sessionState, ...(sessionState === 'auto' ? { sessionId: '' } : {}) }) });
-    const renderer = await openDefaultGroup(harness);
-    const root = renderer.root;
-    assert.equal(queryByLabel(root, 'alice 当前会话的模型'), undefined, sessionState);
-    assert.equal(queryByLabel(root, 'alice 当前会话的推理等级'), undefined, sessionState);
-    assert.equal(root.findAll(node => node.type === 'button' && node.props['aria-label'] === '查看 爱丽丝 的会话详情').length, 0);
+    const renderer = await render(harness);
+    const row = memberRow(renderer.root, '爱丽丝');
+    assert.ok(text(row).includes('下一条消息时新建'), sessionState);
+    assert.equal(row.findAll(node => node.type === 'button' && node.props.className === 'wcb-session-link').length, 0, sessionState);
+    assert.equal(row.findAll(node => node.props?.className === 'wcb-meter').length, 0, 'no context for a Session that is not used');
     assert.deepEqual(posts(harness), []);
     renderer.unmount();
   }
@@ -642,14 +573,12 @@ test('unusable Sessions offer neither navigation nor model editing', async () =>
 
 test('unavailable Session navigation reports failure without inventing a URL or mutation', async () => {
   const harness = mount({ navigation: false });
-  const renderer = await openDefaultGroup(harness);
+  const renderer = await render(harness);
   const root = renderer.root;
-  const session = root.find(node => node.type === 'button' && node.props.title?.includes('Session ID'));
-  await act(async () => { session.props.onClick(); });
-  assert.ok(text(renderer.toJSON()).includes('session-aaaa'), 'the dialog names the Session before trying to open it');
-  await act(async () => { buttonByText(root, '打开会话').props.onClick(); });
+  await act(async () => { sessionLink(memberRow(root, '爱丽丝')).props.onClick(); });
   await flush();
-  assert.ok(text(renderer.toJSON()).includes('DSH 会话导航暂不可用'));
+  assert.ok(text(memberRow(root, '爱丽丝')).includes('DSH 会话导航暂不可用'));
+  assert.equal(harness.closed, 0, 'the panel stays open to show why');
   assert.deepEqual(posts(harness), []);
   assert.deepEqual(harness.openedSessions, []);
   renderer.unmount();
@@ -834,7 +763,6 @@ test('each administrator has a broadcast switch that is on by default and writes
   assert.deepEqual(posts(harness).at(-1), [{ op: 'settings.set', patch: { adminBroadcastMuted: ['alice'] } }],
     'turning it off stores the administrator in the muted list immediately');
   assert.equal(buttonByLabel(root, '管理员 alice 接收其他会话广播').props['aria-checked'], false);
-  assert.ok(text(renderer.toJSON()).includes('不接收其他会话广播'));
 
   const muted = mount({ state: withSettings({ adminUserIds: ['alice'], adminBroadcastMuted: ['alice'] }) });
   const mutedRenderer = await render(muted);
@@ -850,19 +778,18 @@ test('the file upload notice card switch is on by default and writes immediately
   const harness = mount();
   const renderer = await render(harness);
   const root = renderer.root;
-  const toggle = buttonByLabel(root, '收到文件时显示上传提示卡片');
+  const toggle = buttonByLabel(root, '收到文件时发送上传提示卡片');
   assert.equal(toggle.props['aria-checked'], true, 'the upload card is on by default');
   await act(async () => { toggle.props.onClick(); });
   await flush();
   assert.deepEqual(posts(harness).at(-1), [{ op: 'settings.set', patch: { fileUploadCardEnabled: false } }],
     'turning it off writes the settings patch immediately');
-  assert.equal(buttonByLabel(root, '收到文件时显示上传提示卡片').props['aria-checked'], false);
-  assert.ok(text(renderer.toJSON()).includes('不显示上传提示卡片'));
+  assert.equal(buttonByLabel(root, '收到文件时发送上传提示卡片').props['aria-checked'], false);
 
   const off = mount({ state: withSettings({ fileUploadCardEnabled: false }) });
   const offRenderer = await render(off);
-  assert.equal(buttonByLabel(offRenderer.root, '收到文件时显示上传提示卡片').props['aria-checked'], false);
-  await act(async () => { buttonByLabel(offRenderer.root, '收到文件时显示上传提示卡片').props.onClick(); });
+  assert.equal(buttonByLabel(offRenderer.root, '收到文件时发送上传提示卡片').props['aria-checked'], false);
+  await act(async () => { buttonByLabel(offRenderer.root, '收到文件时发送上传提示卡片').props.onClick(); });
   await flush();
   assert.deepEqual(posts(off).at(-1), [{ op: 'settings.set', patch: { fileUploadCardEnabled: true } }]);
   renderer.unmount();
@@ -900,7 +827,7 @@ test('each administrator has their own notice preference defaulting to all, writ
 
 test('a member details dialog shows the notice preference for a person but not for a group', async () => {
   const harness = mount();
-  const renderer = await openDefaultGroup(harness);
+  const renderer = await render(harness);
   await act(async () => { buttonByLabel(renderer.root, '爱丽丝 的详情').props.onClick(); });
   const select = byLabel(renderer.root, 'alice 的企业微信通知偏好');
   assert.equal(select.props.value, 'all');
@@ -924,7 +851,6 @@ test('高级设置 saves only endpoint, approval validity and journal settings',
 
   // The endpoint is the one field here that is half of the connection.
   assert.ok(text(advanced).includes('保存这一项会重新连接机器人'));
-  assert.ok(text(advanced).includes('不会断开连接'), 'and the journal says it applies live');
   assert.equal(advanced.findAll(node => node.type === 'button' && text(node) === '保存')[0].props.disabled, true,
     'an untouched section cannot be saved');
 
@@ -1050,66 +976,6 @@ test('a lesser mode needs no acknowledgement', async () => {
   renderer.unmount();
 });
 
-test('a member Session shows its own Workspace access in the table and its dialog, and edits only that Session', async () => {
-  const harness = mount();
-  const renderer = await render(harness);
-  const root = renderer.root;
-  await act(async () => { buttonWithText(root, '默认分组').props.onClick(); });
-  const cell = () => byLabel(root, 'alice 当前会话的工作区权限');
-  assert.equal(cell().props.value, 'read-only', 'the table shows what the Session runs under');
-
-  await act(async () => { cell().props.onChange({ target: { value: 'workspace-write' } }); });
-  await flush();
-  assert.deepEqual(posts(harness), [[{ op: 'member.permission', key: 'user:alice', sessionId: 'session-aaaa', permission: 'workspace-write' }]]);
-
-  // Full access from the table: the warning first, then the write.
-  await act(async () => { cell().props.onChange({ target: { value: 'danger-full-access' } }); });
-  assert.equal(posts(harness).length, 1, 'nothing is written before the acknowledgement');
-  assert.equal(riskOpen(root), true);
-  await act(async () => { checkbox(root).props.onChange({ target: { checked: true } }); });
-  await act(async () => { buttonByText(root, '启用完全权限').props.onClick(); });
-  await flush();
-  assert.deepEqual(posts(harness).at(-1), [{ op: 'member.permission', key: 'user:alice', sessionId: 'session-aaaa', permission: 'danger-full-access' }]);
-  renderer.unmount();
-});
-
-test('the Session dialog shows and edits the access; Full access replaces the dialog instead of stacking', async () => {
-  const harness = mount();
-  const renderer = await render(harness);
-  const root = renderer.root;
-  await act(async () => { buttonWithText(root, '默认分组').props.onClick(); });
-  await act(async () => { root.find(node => node.type === 'button' && node.props['aria-label'] === '查看 爱丽丝 的会话详情').props.onClick(); });
-  const dialog = () => root.find(node => node.type === 'div' && node.props['aria-label'] === '爱丽丝 的会话');
-  assert.ok(text(dialog()).includes('工作区权限'));
-  const select = () => byLabel(dialog(), 'alice 的会话工作区权限');
-  assert.equal(select().props.value, 'read-only');
-
-  await act(async () => { select().props.onChange({ target: { value: 'danger-full-access' } }); });
-  assert.equal(riskOpen(root), true);
-  assert.equal(root.findAll(node => node.type === 'div' && node.props['aria-label'] === '爱丽丝 的会话').length, 0, 'one modal at a time');
-  assert.equal(posts(harness).length, 0);
-  await act(async () => { buttonByText(root, '取消').props.onClick(); });
-  assert.equal(riskOpen(root), false);
-  assert.ok(dialog(), 'cancelling returns to the Session details');
-  await act(async () => { select().props.onChange({ target: { value: 'danger-full-access' } }); });
-  await act(async () => { checkbox(root).props.onChange({ target: { checked: true } }); });
-  await act(async () => { buttonByText(root, '启用完全权限').props.onClick(); });
-  await flush();
-  assert.deepEqual(posts(harness).at(-1), [{ op: 'member.permission', key: 'user:alice', sessionId: 'session-aaaa', permission: 'danger-full-access' }]);
-  renderer.unmount();
-});
-
-test('without DSH permission presets the access is shown but cannot be changed', async () => {
-  const harness = mount({ state: { ...STATE, permissions: { available: false, modes: [] } } });
-  const renderer = await render(harness);
-  const root = renderer.root;
-  await act(async () => { buttonWithText(root, '默认分组').props.onClick(); });
-  const cell = byLabel(root, 'alice 当前会话的工作区权限');
-  assert.equal(cell.props.disabled, true);
-  assert.equal(cell.props.value, 'read-only');
-  renderer.unmount();
-});
-
 test('the effort of a group is adjustable next to its model, and reported in the summary', async () => {
   const state = {
     ...STATE,
@@ -1126,8 +992,7 @@ test('the effort of a group is adjustable next to its model, and reported in the
   const renderer = await render(harness);
   const root = renderer.root;
   const overview = text(renderer.toJSON());
-  assert.ok(overview.includes('模型DeepSeek Reasoner'), 'the collapsed summary names the model');
-  assert.ok(overview.includes('推理等级低'), 'and the effort it runs with');
+  assert.ok(overview.includes('模型DeepSeek Reasoner · 低'), 'the collapsed summary names the model and the effort it runs with');
 
   await act(async () => { buttonByLabel(root, '编辑 默认分组').props.onClick(); });
   await act(async () => { byLabel(root, '默认分组 的推理等级').props.onChange({ target: { value: 'high' } }); });
@@ -1156,10 +1021,31 @@ test('a new group opens its complete form at once, and can be removed later', as
       }],
     },
   });
+  const before = posts(harness).length;
   await act(async () => { buttonWithText(root, '添加分组').props.onClick(); });
+  assert.equal(posts(harness).length, before, 'opening the dialog writes nothing: no group exists yet');
+  const dialog = () => root.find(node => node.props?.role === 'dialog' && node.props['aria-label'] === '添加分组');
+  const confirm = () => dialog().find(node => node.type === 'button' && text(node) === '确认');
+  assert.equal(confirm().props.disabled, true, '确认 waits for a name');
+  assert.equal(root.findAll(node => node.type === 'input' && node.props['aria-label'] === '分组 2 的名称').length, 0, 'and no new group card is there');
+
+  // A name that is already taken is refused where it is typed.
+  const nameInput = () => dialog().find(node => node.type === 'input' && node.props['aria-label'] === '分组名称');
+  await act(async () => { nameInput().props.onChange({ target: { value: ' 朋友 ' } }); });
+  assert.equal(confirm().props.disabled, true);
+  assert.ok(text(dialog()).includes('已经有同名的分组'));
+
+  // Cancelling leaves everything as it was.
+  await act(async () => { dialog().find(node => node.type === 'button' && text(node) === '取消').props.onClick(); });
+  assert.equal(posts(harness).length, before);
+
+  await act(async () => { buttonWithText(root, '添加分组').props.onClick(); });
+  await act(async () => { nameInput().props.onChange({ target: { value: ' 研发组 ' } }); });
+  assert.equal(confirm().props.disabled, false);
+  await act(async () => { await confirm().props.onClick(); });
   await flush();
-  assert.deepEqual(posts(harness).at(-1), [{ op: 'group.add' }], 'no name prompt: the group is created with defaults');
-  assert.ok(byLabel(root, '分组 2 的名称'), 'the new group is already in its form');
+  assert.deepEqual(posts(harness).at(-1), [{ op: 'group.add', name: '研发组' }], 'only 确认 creates the group, with the typed name');
+  assert.ok(byLabel(root, '分组 2 的名称'), 'the new group opens in its form');
   assert.ok(byLabel(root, '分组 2 的工作区'));
   assert.ok(byLabel(root, '分组 2 的 Agent 预设'));
 
@@ -1336,5 +1222,72 @@ test('an unbound share opens a recipient picker and sends only to the chosen per
   assert.ok(text(renderer.toJSON()).includes('已发送至企业微信 · 爱丽丝'));
   assert.equal(renderer.root.findAll(node => node.type === 'div' && node.props['aria-label'] === '选择企业微信收件人').length, 0,
     'the picker closes after one choice');
+  renderer.unmount();
+});
+
+test('without a model list the group editor says why model and effort cannot be chosen', async () => {
+  const harness = mount({ state: { ...STATE, models: null, modelsError: '读取 DSH 模型列表失败：boom' } });
+  const renderer = await render(harness);
+  const root = renderer.root;
+  await act(async () => { buttonByLabel(root, '编辑 默认分组').props.onClick(); });
+  assert.equal(byLabel(root, '默认分组 的模型').props.disabled, true);
+  assert.ok(text(renderer.toJSON()).includes('读取 DSH 模型列表失败：boom。'));
+  renderer.unmount();
+});
+
+test('a Session that has not run yet says so once, instead of empty placeholders', async () => {
+  const harness = mount({ state: withMember({ sessionState: 'blank', sessionModel: undefined, sessionPermission: undefined, sessionContext: undefined }) });
+  const renderer = await render(harness);
+  const row = memberRow(renderer.root, '爱丽丝');
+  assert.ok(text(row).includes('尚未运行'));
+  assert.equal(text(row).includes('—'), false, 'no bare dash');
+  assert.equal(row.findAll(node => node.props?.className === 'wcb-meter').length, 0);
+  renderer.unmount();
+});
+
+test('a started Session whose model and access were not recorded says 未记录, never a bare dash', async () => {
+  const harness = mount({ state: withMember({ sessionModel: undefined, sessionPermission: undefined, sessionPreset: undefined, sessionContext: undefined }) });
+  const renderer = await render(harness);
+  const row = memberRow(renderer.root, '爱丽丝');
+  assert.equal((text(row).match(/未记录/g) ?? []).length, 3, 'access, model and preset');
+  assert.equal(text(row).includes('—'), false);
+  renderer.unmount();
+});
+
+test('an administrator is one icon: the person\'s own avatar, with the admin glyph in it', async () => {
+  const harness = mount({ state: withMember({ admin: true }) });
+  const renderer = await render(harness);
+  const row = memberRow(renderer.root, '爱丽丝');
+  const avatars = row.findAll(node => node.props?.className === 'wcb-avatar');
+  assert.equal(avatars.length, 1, 'a single icon, not a person plus a badge');
+  assert.equal(avatars[0].props['data-admin'], '');
+  assert.equal(avatars[0].props.role, 'img');
+  assert.equal(avatars[0].props['aria-label'], '管理员', 'the name stays for screen readers');
+  assert.equal(avatars[0].props.title, '管理员', 'and as a tooltip');
+  assert.equal(row.findAll(node => node.props?.className === 'wcb-admin-badge').length, 0);
+  assert.equal(text(row).includes('管理员'), false, 'no visible word on the row');
+  assert.equal(row.findAll(node => node.props?.['data-tone'] === 'neutral').length, 0, 'no Tag any more');
+  renderer.unmount();
+
+  const plain = await render(mount());
+  const ordinary = memberRow(plain.root, '爱丽丝').findAll(node => node.props?.className === 'wcb-avatar');
+  assert.equal(ordinary.length, 1);
+  assert.equal(ordinary[0].props['data-admin'], undefined, 'an ordinary member keeps the plain person icon');
+  plain.unmount();
+});
+
+test('context occupancy is DSH\'s ring with a percentage', async () => {
+  const harness = mount({ state: withMember({ sessionContext: { used: 100_000, window: 200_000 } }) });
+  const renderer = await render(harness);
+  const meter = memberRow(renderer.root, '爱丽丝').find(node => node.props?.className === 'wcb-meter');
+  assert.equal(meter.props['data-level'], 'ok');
+  const svg = meter.find(node => node.type === 'svg');
+  assert.equal(svg.props.viewBox, '0 0 14 14');
+  const [track, fill] = svg.findAllByType('circle');
+  assert.equal(track.props.className, 'wcb-ring-track');
+  assert.equal(fill.props.className, 'wcb-ring-fill');
+  const [filled, whole] = fill.props.strokeDasharray.split(' ').map(Number);
+  assert.ok(Math.abs(filled / whole - 0.5) < 1e-9, 'half of the ring is drawn at 50%');
+  assert.equal(text(meter), '50%');
   renderer.unmount();
 });

@@ -37,8 +37,6 @@ export interface RoutingViewDeps {
   readonly observations?: ObservationStore;
   readonly isAdmin: (user: string) => boolean;
   readonly router?: Pick<Router, 'reapplyGroup' | 'reapplyPermission'>;
-  /** Archiving a Session needs a DSH service the view itself does not hold. */
-  readonly ops?: { archive(sessionId: string): Promise<void> };
   readonly log?: { warn(message: string): void };
 }
 
@@ -62,8 +60,6 @@ async function memberView(deps: RoutingViewDeps, binding: BindingRecord): Promis
     sessionContext = described.context;
   }
   const seen = deps.observations?.stats(binding.kind, binding.id);
-  const group = deps.store.group(binding.groupId);
-  const sessionSelection = binding.sessionSelection ?? (group ? deps.provisioner.desired(group) : undefined);
   return {
     key,
     kind: binding.kind,
@@ -77,7 +73,6 @@ async function memberView(deps: RoutingViewDeps, binding: BindingRecord): Promis
     sessionState,
     sessionRunning,
     ...(sessionModel ? { sessionModel } : {}),
-    ...(binding.sessionId && sessionSelection ? { sessionSelection } : {}),
     ...(sessionPreset ? { sessionPreset } : {}),
     ...(sessionPermission ? { sessionPermission } : {}),
     ...(sessionContext ? { sessionContext } : {}),
@@ -311,8 +306,8 @@ export async function applyStoreOps(deps: RoutingViewDeps, ops: readonly StoreOp
   const promotedAdmins = new Set<string>();
   // A model edit is only worth accepting against the real catalog; read it
   // once when the page has never asked for it on this process yet.
-  const touchesModel = ops.some(op => op.op === 'member.model' || (op.op === 'group.update'
-    && (op.patch.provider !== undefined || op.patch.model !== undefined)));
+  const touchesModel = ops.some(op => op.op === 'group.update'
+    && (op.patch.provider !== undefined || op.patch.model !== undefined));
   if (touchesModel && !deps.models.snapshot()) {
     try {
       await deps.models.load();
@@ -339,6 +334,16 @@ export async function applyStoreOps(deps: RoutingViewDeps, ops: readonly StoreOp
           if (deps.store.groups().length >= MAX_GROUPS) {
             failure = `最多只能有 ${MAX_GROUPS} 个分组。`;
             break;
+          }
+          // A name the page sends is a decision: refuse an unusable or taken one
+          // instead of quietly falling back to a generated name.
+          if (op.name !== undefined) {
+            const name = normalizeLabel(op.name);
+            if (!name) { failure = '请输入分组名称（不能为空，也不能含控制字符）。'; break; }
+            if (deps.store.groups().some(group => group.name.trim().toLowerCase() === name.toLowerCase())) {
+              failure = `已经有名为「${name}」的分组。`;
+              break;
+            }
           }
           try {
             const created = await deps.store.createGroup(op.name);
@@ -461,62 +466,6 @@ export async function applyStoreOps(deps: RoutingViewDeps, ops: readonly StoreOp
           changed++;
           break;
         }
-        case 'member.model': {
-          const parsed = parseBindingKey(op.key);
-          if (!parsed) { failure = `无法识别的成员 id：${op.key}`; break; }
-          const key = bindingKey(parsed.kind, parsed.id);
-          const binding = deps.store.get(key);
-          if (!binding || !binding.sessionId || binding.sessionId !== op.sessionId) {
-            failure = '成员的绑定会话已变化，请刷新后重试。'; break;
-          }
-          const raw = op.selection;
-          if (!raw || typeof raw !== 'object' || Array.isArray(raw)
-            || Object.entries(raw).some(([key, value]) => !['provider', 'model', 'reasoningEffort'].includes(key) || typeof value !== 'string')
-            || !raw.provider?.trim() || !raw.model?.trim()) {
-            failure = '请选择有效的服务商、模型与 effort。'; break;
-          }
-          const selection: ModelSelection = {
-            provider: raw.provider.trim(), model: raw.model.trim(),
-            ...(raw.reasoningEffort?.trim() ? { reasoningEffort: raw.reasoningEffort.trim() } : {}),
-          };
-          const catalog = deps.models.snapshot();
-          const choice = catalog?.choices.find(item => item.provider === selection.provider && item.model === selection.model);
-          if (!choice || !deps.models.known(selection)) { failure = 'DSH 当前没有这个模型，请重新选择。'; break; }
-          if (selection.reasoningEffort && !choice.efforts?.some(item => item.id === selection.reasoningEffort)) {
-            failure = '这个模型不支持所选的 effort，请重新选择。'; break;
-          }
-          const described = await deps.provisioner.describe(binding.sessionId);
-          if (!['bound', 'blank'].includes(described.state)) { failure = '绑定的会话已不可用，请先发送消息创建新会话。'; break; }
-          if (deps.store.get(key) !== binding) { failure = '成员的绑定会话已变化，请刷新后重试。'; break; }
-          const selected = await deps.provisioner.applyModel(binding.sessionId, selection);
-          const updated = await deps.store.update(key, { sessionSelection: selected }, binding);
-          if (!updated) { failure = '成员的绑定会话已变化，模型未保存到新绑定，请刷新后重试。'; break; }
-          deps.catalogs.invalidate?.();
-          changed++;
-          break;
-        }
-        case 'member.permission': {
-          const parsed = parseBindingKey(op.key);
-          if (!parsed) { failure = `无法识别的成员 id：${op.key}`; break; }
-          const key = bindingKey(parsed.kind, parsed.id);
-          const binding = deps.store.get(key);
-          if (!binding || !binding.sessionId || binding.sessionId !== op.sessionId) {
-            failure = '成员的绑定会话已变化，请刷新后重试。'; break;
-          }
-          if (!isPermissionMode(op.permission)) {
-            failure = '工作区权限只能是「仅可查看」「工作区内修改」或「完全权限」。'; break;
-          }
-          const offered = deps.permissions?.catalog();
-          if (!offered?.available) { failure = '当前 DSH 没有权限模式服务，无法修改会话的工作区权限。'; break; }
-          if (!offered.modes.includes(op.permission)) { failure = 'DSH 当前没有这个权限模式，请重新选择。'; break; }
-          const described = await deps.provisioner.describe(binding.sessionId);
-          if (!['bound', 'blank'].includes(described.state)) { failure = '绑定的会话已不可用，请先发送消息创建新会话。'; break; }
-          if (deps.store.get(key) !== binding) { failure = '成员的绑定会话已变化，请刷新后重试。'; break; }
-          await deps.provisioner.applyPermission(binding.sessionId, op.permission);
-          deps.catalogs.invalidate?.();
-          changed++;
-          break;
-        }
         case 'notify.set': {
           if (typeof op.userId !== 'string' || !validBindingId(op.userId) || !isNotifyMode(op.mode)) {
             failure = '无法识别的通知偏好。';
@@ -541,26 +490,6 @@ export async function applyStoreOps(deps: RoutingViewDeps, ops: readonly StoreOp
             break;
           }
           await deps.store.setLabel(key, op.label);
-          changed++;
-          break;
-        }
-        case 'member.archive': {
-          const parsed = parseBindingKey(op.key);
-          if (!parsed) { failure = `无法识别的成员 id：${op.key}`; break; }
-          const key = bindingKey(parsed.kind, parsed.id);
-          const binding = deps.store.get(key);
-          if (!binding) { failure = `成员不存在：${op.key}`; break; }
-          if (!binding.sessionId) { failure = '这个成员还没有会话可以归档。'; break; }
-          if (!deps.ops) { failure = '当前 DSH 不支持归档会话。'; break; }
-          try {
-            await deps.ops.archive(binding.sessionId);
-          } catch (error) {
-            failure = error instanceof Error ? error.message : String(error);
-            break;
-          }
-          // Clearing the binding is what makes the next message create a fresh
-          // Session from the group's current Workspace/model/preset.
-          await deps.store.update(key, { sessionId: '' });
           changed++;
           break;
         }

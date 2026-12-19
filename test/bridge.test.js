@@ -6,6 +6,7 @@ import { join } from 'node:path';
 import { createBridge } from '../dist/host/bridge/index.js';
 import { createCatalogService } from '../dist/host/catalog.js';
 import { byteLength, extractSessionPointer, MAX_REPLY_BYTES } from '../dist/host/bridge/format.js';
+import { createContextService } from '../dist/host/contexts.js';
 import { createModelService } from '../dist/host/models.js';
 import { createObservationStore } from '../dist/host/observation.js';
 import { createRoundTracker } from '../dist/host/rounds.js';
@@ -53,13 +54,16 @@ async function harness(settings = {}, hostOptions = {}, extra = {}) {
   });
   const models = createModelService({
     sessionController: ctx.sessionController,
+    modelController: () => ctx.get('modelController'),
     defaults: () => ctx.defaultModelService,
     ttlMs: 0,
     log: silent,
   });
   const titles = createSessionTitler({ ctx, journal });
+  // No read cache: tests edit a Session's projections between messages.
+  const contexts = createContextService({ sessionController: () => ctx.sessionController, ttlMs: 0, log: silent });
   const provisioner = createSessionProvisioner({
-    sessionController: ctx.sessionController, models, workspaces, catalogs, bindings: store,
+    sessionController: ctx.sessionController, models, workspaces, catalogs, contexts, bindings: store,
     bindingKey: binding => `${binding.kind}:${binding.id}`, journal, log: silent,
   });
   const resolved = { ...baseSettings, ...settings };
@@ -76,7 +80,7 @@ async function harness(settings = {}, hostOptions = {}, extra = {}) {
   }
 
   const bridge = createBridge({
-    ctx, client, settings: resolved, router, journal, observations, rounds, catalogs, log: silent,
+    ctx, client, settings: resolved, router, journal, observations, rounds, catalogs, contexts, log: silent,
     ops, workspaces, titles,
   });
   const stop = bridge.start();
@@ -828,12 +832,14 @@ test('an administrator can switch Sessions, and /reset returns to their own memb
   assert.match(sessionPicker.horizontal_content_list.map(row => row.value).join('\n'), /Alpha 任务/);
   await h.send('/session s1', { chat: 'root', user: 'root' });
   assert.match(lastReply(h), /已切换到《Alpha 任务》/);
+  assert.deepEqual(h.bridge.adminSelections(), [{ user: 'root', sessionId: 's1' }], 'the switch is visible to the page marker');
   await h.send('操作别人的会话', { chat: 'root', user: 'root' });
   assert.equal(h.ctx.prompts.at(-1).sessionId, 's1');
   assert.equal(h.store.get('user:root').sessionId, '', 'their own row has no Session yet: the switch took precedence');
   assert.equal(h.ctx.creates.length, 0, 'no Session was created while they were switched elsewhere');
   await h.send('/reset', { chat: 'root', user: 'root' });
   assert.match(lastReply(h), /已放弃切换/);
+  assert.deepEqual(h.bridge.adminSelections(), [], '/reset drops the marker too');
   await h.send('回自己的会话', { chat: 'root', user: 'root' });
   assert.equal(h.ctx.prompts.at(-1).sessionId, 'session-created-1');
   assert.equal(h.store.get('user:root').sessionId, 'session-created-1');
@@ -916,11 +922,15 @@ test('every member of a group shares its Workspace and model', async () => {
   assert.deepEqual(h.ctx.selections.map(selection => selection.model), ['deepseek-reasoner', 'deepseek-reasoner']);
   assert.deepEqual(h.ctx.creates.map(create => create.workspaceId), ['w1', 'w1']);
 
-  // A later model change is applied to the Sessions the group already owns.
+  // The next message leaves the model alone (a switch made on the DSH Session
+  // page survives); only the group edit re-applies it to existing Sessions.
   await h.setGroup({ model: 'deepseek-chat' });
   await h.send('再来');
-  assert.equal(h.ctx.selections.at(-1).model, 'deepseek-chat');
-  assert.equal(h.ctx.selections.at(-1).sessionId, 'session-created-1');
+  assert.equal(h.ctx.selections.length, 2, 'routing an existing Session selects no model');
+  await h.router.reapplyGroup('default');
+  assert.deepEqual(h.ctx.selections.slice(2).map(selection => [selection.sessionId, selection.model]).sort(), [
+    ['session-created-1', 'deepseek-chat'], ['session-created-2', 'deepseek-chat'],
+  ]);
   h.stop();
 });
 
@@ -1330,6 +1340,7 @@ test('/status reports the whole Session: Workspace, preset, model, effort, conte
   assert.match(text, /deepseek-account\/deepseek-reasoner/);
   assert.match(text, /effort.*high/);
   assert.match(text, /12\.3k \/ 128k（10%）/, 'context occupancy against the window');
+  assert.ok(h.ctx.projectionReads.includes(row.sessionId), 'DSH 0.2.2 lists no occupancy, so it is read from the Session itself');
   assert.match(text, /第 3 轮 · 累计 7 步/, 'turn and step progress');
   assert.match(text, /运行中/, 'and whether it is running right now');
   h.stop();

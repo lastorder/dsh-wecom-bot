@@ -5,7 +5,7 @@ import {
   DEFAULT_APPROVAL_TIMEOUT_MS, DEFAULT_ANSWER_TIMEOUT_MS, isNotifyMode, isPermissionMode,
   MAX_BINDINGS, MAX_GROUPS, MAX_LABEL_CHARS, MAX_LOG_RETENTION_DAYS, MAX_ANSWER_TIMEOUT_MS,
   MIN_APPROVAL_TIMEOUT_MS, MAX_APPROVAL_TIMEOUT_MS, MIN_LOG_RETENTION_DAYS, MIN_ANSWER_TIMEOUT_MS, STORE_FILE, STORE_VERSION,
-  type BindingKind, type BindingRecord, type GroupRecord, type GroupSessionMemory, type ModelSelection, type NotifyMode, type PermissionMode,
+  type BindingKind, type BindingRecord, type GroupRecord, type GroupSessionMemory, type NotifyMode, type PermissionMode,
   type StoreSettings, type StoreSettingsPatch,
 } from '../shared/protocol.js';
 import { uniqueIds } from './config.js';
@@ -61,8 +61,6 @@ export interface GroupPatch {
 export interface BindingPatch {
   readonly groupId?: string;
   readonly sessionId?: string;
-  /** Model override is tied to the current Session and cleared on replacement. */
-  readonly sessionSelection?: ModelSelection;
 }
 
 export interface PluginStore {
@@ -276,15 +274,6 @@ function normalizeGroup(value: unknown): GroupRecord | undefined {
   };
 }
 
-function normalizeSelection(value: unknown): ModelSelection | undefined {
-  if (!value || typeof value !== 'object' || Array.isArray(value)) return undefined;
-  const record = value as Record<string, unknown>;
-  const provider = text(record.provider).slice(0, 512);
-  const model = text(record.model).slice(0, 512);
-  const reasoningEffort = text(record.reasoningEffort).slice(0, 128);
-  return provider && model ? { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) } : undefined;
-}
-
 /** One stored member row, or undefined when the entry is unusable. */
 function normalizeBinding(value: unknown): BindingRecord | undefined {
   if (!value || typeof value !== 'object') return undefined;
@@ -292,7 +281,6 @@ function normalizeBinding(value: unknown): BindingRecord | undefined {
   const kind = record.kind === 'group' ? 'group' : record.kind === 'user' ? 'user' : undefined;
   if (!kind || !validBindingId(record.id)) return undefined;
   const sessionId = text(record.sessionId);
-  const sessionSelection = sessionId ? normalizeSelection(record.sessionSelection) : undefined;
   const memories: [string, GroupSessionMemory][] = [];
   if (record.sessionsByGroup && typeof record.sessionsByGroup === 'object' && !Array.isArray(record.sessionsByGroup)) {
     for (const [groupId, entry] of Object.entries(record.sessionsByGroup).slice(0, MAX_GROUPS)) {
@@ -300,8 +288,7 @@ function normalizeBinding(value: unknown): BindingRecord | undefined {
       const memory = entry as Record<string, unknown>;
       const rememberedId = text(memory.sessionId);
       if (!rememberedId || rememberedId.length > 512 || typeof memory.workspace !== 'string') continue;
-      const selection = normalizeSelection(memory.selection);
-      memories.push([groupId, { sessionId: rememberedId, workspace: text(memory.workspace), ...(selection ? { selection } : {}) }]);
+      memories.push([groupId, { sessionId: rememberedId, workspace: text(memory.workspace) }]);
     }
   }
   return {
@@ -309,7 +296,6 @@ function normalizeBinding(value: unknown): BindingRecord | undefined {
     id: (record.id as string).trim(),
     groupId: text(record.groupId) || DEFAULT_GROUP_ID,
     sessionId,
-    ...(sessionSelection ? { sessionSelection } : {}),
     ...(memories.length ? { sessionsByGroup: Object.fromEntries(memories) } : {}),
     createdAt: stamp(record.createdAt),
     updatedAt: stamp(record.updatedAt),
@@ -478,33 +464,22 @@ export function createStore(options: PluginStoreOptions): PluginStore {
 
   /** Replace the row even on A→B→A: stale asynchronous work must fail its CAS. */
   function patchBinding(existing: BindingRecord, groupId: string, patch: BindingPatch): BindingRecord {
-    const { sessionSelection: _selection, sessionsByGroup: _history, ...base } = existing;
+    const { sessionsByGroup: _history, ...base } = existing;
     const memories: Record<string, GroupSessionMemory> = { ...existing.sessionsByGroup };
     let sessionId = existing.sessionId;
-    let selection = existing.sessionSelection;
     if (groupId !== existing.groupId) {
       if (existing.sessionId) {
-        memories[existing.groupId] = {
-          sessionId: existing.sessionId, workspace: groups.get(existing.groupId)?.workspace ?? '',
-          ...(existing.sessionSelection ? { selection: existing.sessionSelection } : {}),
-        };
+        memories[existing.groupId] = { sessionId: existing.sessionId, workspace: groups.get(existing.groupId)?.workspace ?? '' };
       }
       const memory = Object.hasOwn(memories, groupId) ? memories[groupId] : undefined;
-      const reusable = memory && memory.workspace === groups.get(groupId)?.workspace;
-      sessionId = reusable ? memory.sessionId : '';
-      selection = reusable ? memory.selection : undefined;
+      sessionId = memory && memory.workspace === groups.get(groupId)?.workspace ? memory.sessionId : '';
       delete memories[groupId];
     } else if (patch.sessionId !== undefined) {
       sessionId = patch.sessionId.trim();
-      if (sessionId !== existing.sessionId || !sessionId) selection = undefined;
       delete memories[groupId];
-    }
-    if (groupId === existing.groupId && sessionId && patch.sessionSelection) {
-      selection = normalizeSelection(patch.sessionSelection);
     }
     return {
       ...base, groupId, sessionId,
-      ...(selection ? { sessionSelection: selection } : {}),
       ...(Object.keys(memories).length ? { sessionsByGroup: memories } : {}),
       updatedAt: now(),
     };

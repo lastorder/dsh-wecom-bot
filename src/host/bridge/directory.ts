@@ -1,4 +1,5 @@
 import type { CatalogEntry, CatalogService, SessionCatalog } from '../catalog.js';
+import type { ContextService } from '../contexts.js';
 import type { ContextUsage, HiddenSelection, ModelSelection } from '../../shared/protocol.js';
 
 /**
@@ -56,6 +57,8 @@ export interface SessionDirectory {
 export interface SessionDirectoryOptions {
   /** Whether an administrator scope covers this catalog entry's Workspace. */
   allow(entry: CatalogEntry): boolean;
+  /** Reads the context occupancy DSH ≥ 0.2.2 no longer lists; absent ⇒ only what the catalog carries. */
+  readonly contexts?: ContextService;
 }
 
 export function createSessionDirectory(catalogs: CatalogService, options: SessionDirectoryOptions): SessionDirectory {
@@ -126,6 +129,7 @@ export function createSessionDirectory(catalogs: CatalogService, options: Sessio
         const catalog = await catalogs.load();
         const entry = catalog.get(sessionId) ?? catalog.getBlank(sessionId);
         if (!entry) return { title: catalog.titleOf(sessionId) };
+        const context = await options.contexts?.read(sessionId, entry.context) ?? entry.context;
         return {
           title: entry.title,
           workspace: entry.group.title,
@@ -133,7 +137,7 @@ export function createSessionDirectory(catalogs: CatalogService, options: Sessio
           running: entry.running,
           ...(entry.model ? { model: entry.model } : {}),
           ...(entry.preset ? { preset: entry.preset } : {}),
-          ...(entry.context ? { context: entry.context } : {}),
+          ...(context ? { context } : {}),
           ...(entry.turns !== undefined ? { turns: entry.turns } : {}),
           ...(entry.steps !== undefined ? { steps: entry.steps } : {}),
         };

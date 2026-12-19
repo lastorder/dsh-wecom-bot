@@ -6,14 +6,16 @@
  */
 import { useEffect, useRef, useState } from 'react';
 import type { ReactNode, SelectHTMLAttributes } from 'react';
-import { Button, Input, Modal, StateDot, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives';
+import { Button, Input, Modal, writeClipboard } from '@deepseek-ai/dsh-client-ui-primitives';
 import type { BindingKind, ContextUsage, PermissionCatalogView, PermissionMode } from '../../shared/protocol.ts';
 import { FULL_ACCESS_MODE } from '../../shared/protocol.ts';
 import {
   BINDING_KIND_LABEL, contextLabel, contextLevel, formatTokens, needsRiskAcknowledgement, permissionLabel,
   type GroupFact,
 } from '../model.ts';
-import { IconCheck, IconChevronRight, IconCopy, IconUser, IconUsers, IconWarning } from './icons.tsx';
+import {
+  IconAdmin, IconAgentPreset, IconCheck, IconChevronRight, IconCopy, IconFolder, IconShield, IconThink, IconUser, IconUsers, IconWarning,
+} from './icons.tsx';
 
 export function Section({ id, title, count, description, actions, children }: {
   /** Stable hook for tests and the preview script: `data-section`. */
@@ -89,21 +91,44 @@ export function FormFooter({ message, tone, start, children }: {
 }
 
 /** Labelled facts on one wrapping line, label quiet and value a step stronger. */
-export function Facts({ facts, className }: { facts: readonly GroupFact[]; className?: string }) {
+const FACT_ICON = { workspace: IconFolder, permission: IconShield, model: IconThink, preset: IconAgentPreset } as const;
+
+/**
+ * A group's facts on one line: an icon names each (the label is for screen
+ * readers and the tooltip), the values sit side by side and the longest one
+ * gives way with an ellipsis; the tooltip always carries the whole fact.
+ */
+export function FactLine({ facts }: { facts: readonly GroupFact[] }) {
   return (
-    <span className={['wcb-kvs', className].filter(Boolean).join(' ')}>
-      {facts.map(fact => (
-        <span className="wcb-kv" key={fact.key} data-fact={fact.key}>
-          <span className="wcb-kv-label">{fact.label}</span>
-          <span className="wcb-kv-value" title={fact.title}>{fact.value}</span>
-        </span>
-      ))}
+    <span className="wcb-fact-line">
+      {facts.map(fact => {
+        const Icon = FACT_ICON[fact.key];
+        return (
+          <span className="wcb-fact" key={fact.key} data-fact={fact.key} data-tone={fact.tone} title={fact.title}>
+            <span className="wcb-fact-icon" aria-hidden="true"><Icon size={13} /></span>
+            <span className="wcb-sr">{fact.label}</span>
+            <span className="wcb-fact-value">{fact.value}</span>
+          </span>
+        );
+      })}
     </span>
   );
 }
 
-/** A private chat and a group chat at a glance: blue person, amber group. */
-export function KindAvatar({ kind }: { kind: BindingKind }) {
+/**
+ * A private chat and a group chat at a glance: blue person, amber group. An
+ * administrator is the person's own avatar with the admin glyph in it — one
+ * icon, not a person plus a badge; its name is the tooltip and the accessible
+ * name.
+ */
+export function KindAvatar({ kind, admin }: { kind: BindingKind; admin?: boolean }) {
+  if (admin && kind === 'user') {
+    return (
+      <span className="wcb-avatar" data-kind="user" data-admin="" role="img" aria-label="管理员" title="管理员">
+        <IconAdmin size={15} />
+      </span>
+    );
+  }
   return (
     <span className="wcb-avatar" data-kind={kind} aria-hidden="true">
       {kind === 'group' ? <IconUsers size={14} /> : <IconUser size={14} />}
@@ -112,33 +137,57 @@ export function KindAvatar({ kind }: { kind: BindingKind }) {
 }
 
 /** A person's badge and name as one button that opens their details. */
-export function PersonButton({ kind, name, label, disabled, onClick }: {
+export function PersonButton({ kind, name, label, admin, disabled, onClick }: {
   kind: BindingKind;
   name: string;
   /** Accessible name, e.g. `爱丽丝 的详情`. */
   label: string;
+  /** An administrator's avatar carries the admin glyph. */
+  admin?: boolean;
   disabled?: boolean;
   onClick(): void;
 }) {
   return (
     <button type="button" className="wcb-person" aria-label={label} title={name} disabled={disabled} onClick={onClick}>
-      <KindAvatar kind={kind} />
+      <KindAvatar kind={kind} admin={admin} />
       <span className="wcb-person-name">{name}</span>
       <span className="wcb-person-chevron" aria-hidden="true"><IconChevronRight size={12} /></span>
     </button>
   );
 }
 
-/** Context occupancy as a short bar plus `used / window`; the percentage is in the tooltip. */
+/** Where no avatar is shown (the share picker): an administrator is the admin glyph alone, named for screen readers and as a tooltip. */
+export function AdminBadge() {
+  return (
+    <span className="wcb-admin-badge" role="img" aria-label="管理员" title="管理员">
+      <IconAdmin size={14} />
+    </span>
+  );
+}
+
+/** The ring's geometry is DSH's composer meter: a 14px viewBox, 2px stroke, radius 5.5. */
+const RING_RADIUS = 5.5;
+const RING_CIRCUMFERENCE = 2 * Math.PI * RING_RADIUS;
+
+/**
+ * Context occupancy as DSH's own ring and percentage (the meter under its
+ * composer); amber from 70%, red from 90%. The tooltip has `used / window`.
+ */
 export function ContextMeter({ context }: { context?: ContextUsage }) {
-  if (!context) return <span className="wcb-muted">—</span>;
+  if (!context) return null;
   const level = contextLevel(context);
-  if (!context.window || !level) return <span className="wcb-meter-text">{formatTokens(context.used)}</span>;
+  if (!context.window || !level) return <span className="wcb-meter-text" title={`上下文 ${contextLabel(context)}`}>{formatTokens(context.used)}</span>;
   const percent = Math.min(100, Math.round((context.used / context.window) * 100));
   return (
     <span className="wcb-meter" data-level={level} title={`上下文 ${contextLabel(context)}`}>
-      <span className="wcb-meter-track" aria-hidden="true"><span className="wcb-meter-fill" style={{ width: `${percent}%` }} /></span>
-      <span className="wcb-meter-text">{formatTokens(context.used)} / {formatTokens(context.window)}</span>
+      <svg className="wcb-ring" viewBox="0 0 14 14" width="14" height="14" aria-hidden="true">
+        <circle className="wcb-ring-track" cx="7" cy="7" r={RING_RADIUS} />
+        <circle
+          className="wcb-ring-fill" cx="7" cy="7" r={RING_RADIUS}
+          strokeDasharray={`${(RING_CIRCUMFERENCE * percent) / 100} ${RING_CIRCUMFERENCE}`} transform="rotate(-90 7 7)"
+        />
+      </svg>
+      <span className="wcb-meter-text">{percent}%</span>
     </span>
   );
 }
@@ -184,7 +233,7 @@ export function Dialog({ open, onClose, title, children, footer }: {
  * DSH's Full access gate: a warning, and a box that has to be ticked before the
  * confirming button does anything. Cancelling (or closing) changes nothing.
  */
-export function RiskDialog({ open, scope, busy, onCancel, onConfirm }: {
+function RiskDialog({ open, scope, busy, onCancel, onConfirm }: {
   open: boolean;
   /** Whose access is widened, e.g. `本组的所有会话` or `这个会话`. */
   scope: string;
@@ -216,26 +265,19 @@ export function RiskDialog({ open, scope, busy, onCancel, onConfirm }: {
 }
 
 /**
- * The Workspace-access select, shared by the group editor, the members table and
- * the Session dialog. Picking Full access never takes effect on its own: the
- * risk dialog opens first, and only its confirmation calls `onChange`.
+ * The group editor's Workspace-access select. Picking Full access never takes
+ * effect on its own: the risk dialog opens first, and only its confirmation
+ * calls `onChange`.
  */
-export function PermissionSelect({ value, catalog, scope, disabled, compact, label, title, onChange, onAskRisk }: {
+export function PermissionSelect({ value, catalog, scope, disabled, label, onChange }: {
   /** The mode in effect; `custom`, `auto` and unknown presets are shown but never chosen. */
   value: string | undefined;
   catalog: PermissionCatalogView | undefined;
   /** What Full access would widen, for the risk dialog. */
   scope: string;
   disabled?: boolean;
-  compact?: boolean;
   label: string;
-  title?: string;
   onChange(mode: PermissionMode): void;
-  /**
-   * Where the risk dialog is shown by someone else (a dialog must not stack
-   * another one on top of itself); without it the select opens its own.
-   */
-  onAskRisk?(mode: PermissionMode): void;
 }) {
   const [asking, setAsking] = useState<PermissionMode>();
   const modes = catalog?.modes ?? [];
@@ -243,18 +285,16 @@ export function PermissionSelect({ value, catalog, scope, disabled, compact, lab
   const choose = (next: string): void => {
     const mode = modes.find(item => item === next);
     if (!mode || mode === value) return;
-    if (!needsRiskAcknowledgement(mode)) onChange(mode);
-    else if (onAskRisk) onAskRisk(mode);
-    else setAsking(mode);
+    if (needsRiskAcknowledgement(mode)) setAsking(mode);
+    else onChange(mode);
   };
   return (
     <>
       <Select
-        compact={compact}
         value={value ?? ''}
         disabled={disabled || !catalog?.available || !modes.length}
         aria-label={label}
-        title={catalog && !catalog.available ? '当前 DSH 没有权限模式服务，无法设置' : title}
+        title={catalog && !catalog.available ? '当前 DSH 没有权限模式服务，无法设置' : undefined}
         onChange={event => choose(event.target.value)}
       >
         {!value && <option value="" disabled>未知</option>}
@@ -268,6 +308,28 @@ export function PermissionSelect({ value, catalog, scope, disabled, compact, lab
         onConfirm={() => { const mode = asking; setAsking(undefined); if (mode) onChange(mode); }}
       />
     </>
+  );
+}
+
+/**
+ * One setting as DSH's Settings pages lay it out: what it is (and one line on
+ * what it does) on the left, its control on the right, never wrapping under it.
+ */
+export function SettingRow({ title, description, error, children }: {
+  title: ReactNode;
+  description?: ReactNode;
+  error?: string;
+  children: ReactNode;
+}) {
+  return (
+    <div className="wcb-setting" data-invalid={error ? '' : undefined}>
+      <div className="wcb-setting-text">
+        <span className="wcb-setting-title">{title}</span>
+        {description && <span className="wcb-setting-desc">{description}</span>}
+        {error && <span className="wcb-error" role="alert">{error}</span>}
+      </div>
+      <div className="wcb-setting-control">{children}</div>
+    </div>
   );
 }
 
@@ -328,109 +390,6 @@ export function PersonDialog({
         {children}
       </dl>
       {hint && <p className="wcb-hint">{hint}</p>}
-      {error && <p className="wcb-error" role="alert">{error}</p>}
-    </Dialog>
-  );
-}
-
-/**
- * A bound Session's identity, before any navigation.
- *
- * The member table only has room for a compact state, and clicking it never
- * leaves the page: the name, the id and the facts are read here, and only
- * 打开会话 navigates. Archiving is a two-step action inside the same dialog,
- * so no second modal stacks on top of this one.
- */
-export function SessionDialog({
-  open, onClose, name, title, id, running, blank, preset, permission, context, disabled, error, onOpen, onArchive,
-}: {
-  open: boolean;
-  onClose(): void;
-  /** The member's display name, so the dialog says whose Session it is. */
-  name: string;
-  title: string;
-  id: string;
-  running: boolean;
-  /** A created Session whose first turn has not started yet. */
-  blank?: boolean;
-  preset: string;
-  /** This Session's Workspace access: what it runs under now, and how to change it. */
-  permission: {
-    value: string | undefined;
-    catalog: PermissionCatalogView | undefined;
-    label: string;
-    onChange(mode: PermissionMode): void;
-  };
-  context?: ContextUsage;
-  disabled?: boolean;
-  error?: string;
-  onOpen(): void;
-  /** Resolves true once archived; the dialog then closes. */
-  onArchive(): Promise<boolean>;
-}) {
-  const [confirming, setConfirming] = useState(false);
-  const [risk, setRisk] = useState<PermissionMode>();
-  useEffect(() => { if (!open) { setConfirming(false); setRisk(undefined); } }, [open]);
-  const archive = async (): Promise<void> => {
-    if (await onArchive()) setConfirming(false);
-  };
-
-  // Like archiving, the Full access gate replaces this dialog's content instead
-  // of stacking a second modal on top of it.
-  if (risk) {
-    return (
-      <RiskDialog
-        open={open} scope="这个会话" busy={disabled}
-        onCancel={() => setRisk(undefined)}
-        onConfirm={() => { permission.onChange(risk); setRisk(undefined); }}
-      />
-    );
-  }
-  if (confirming) {
-    return (
-      <Dialog
-        open={open} onClose={onClose} title={`归档「${name}」的会话？`}
-        footer={<>
-          <Button variant="outline" size="sm" disabled={disabled} onClick={() => setConfirming(false)}>取消</Button>
-          <Button variant="primary" size="sm" className="wcb-danger-solid" disabled={disabled} onClick={() => { void archive(); }}>
-            {disabled ? '归档中…' : '确认归档'}
-          </Button>
-        </>}
-      >
-        <p className="wcb-confirm-text">
-          归档后这个会话不再被继续，它的历史不会再进入任何请求；{name} 的下一条消息会按分组当前的工作区、模型与 Agent 预设新建会话。会话记录仍保留在 DSH 的「已归档」中。
-        </p>
-        {error && <p className="wcb-error" role="alert">{error}</p>}
-      </Dialog>
-    );
-  }
-  return (
-    <Dialog
-      open={open} onClose={onClose} title={`${name} 的会话`}
-      footer={<>
-        <Button variant="outline" size="sm" className="wcb-danger wcb-footer-start" disabled={disabled}
-          aria-label={`归档 ${name} 的会话`} onClick={() => setConfirming(true)}>
-          归档会话
-        </Button>
-        <Button variant="primary" size="sm" disabled={disabled} onClick={onOpen}>打开会话</Button>
-      </>}
-    >
-      <dl className="wcb-facts">
-        <FactRow label="会话名称">{title}</FactRow>
-        <FactRow label="状态">
-          <StateDot state={running ? 'ongoing' : 'idle'} size={10} />
-          {blank ? '待使用（还没有开始）' : running ? '运行中' : '空闲'}
-        </FactRow>
-        <FactRow label="Agent 预设">{preset}</FactRow>
-        <FactRow label="工作区权限">
-          <PermissionSelect
-            value={permission.value} catalog={permission.catalog} scope="这个会话" disabled={disabled}
-            label={permission.label} onChange={permission.onChange} onAskRisk={setRisk}
-          />
-        </FactRow>
-        <FactRow label="上下文">{contextLabel(context) || '—'}</FactRow>
-        <FactRow label="会话 ID" mono>{id}<CopyButton text={id} label="复制会话 ID" /></FactRow>
-      </dl>
       {error && <p className="wcb-error" role="alert">{error}</p>}
     </Dialog>
   );

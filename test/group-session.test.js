@@ -9,7 +9,6 @@ import { createRouter } from '../dist/host/routing.js';
 import { applyStoreOps, buildRoutingView } from '../dist/host/groups-view.js';
 
 const groupModel = { provider: 'p', model: 'base', reasoningEffort: 'low' };
-const customModel = { provider: 'p', model: 'custom', reasoningEffort: 'high' };
 
 async function fixture(t) {
   const directory = await mkdtemp(join(tmpdir(), 'wecom-history-'));
@@ -76,14 +75,13 @@ for (const kind of ['user', 'group']) {
       const other = await f.store.createGroup('Other');
       const key = `${kind}:principal`;
       await f.store.create(kind, 'principal', { groupId: 'default' });
-      await f.store.update(key, { sessionId: 'session-a', sessionSelection: customModel });
+      await f.store.update(key, { sessionId: 'session-a' });
       const move = groupId => method === 'create'
         ? f.store.create(kind, 'principal', { groupId }) : f.store.update(key, { groupId, sessionId: 'untrusted' });
       assert.equal((await move(other.id)).sessionId, '');
       await f.store.update(key, { sessionId: 'session-b' });
       const restored = await move('default');
       assert.equal(restored.sessionId, 'session-a');
-      assert.deepEqual(restored.sessionSelection, customModel);
       await f.store.flush();
       const reloaded = createStore({ directory: f.directory });
       await reloaded.load();
@@ -181,68 +179,26 @@ test('an unreadable target Workspace refuses the switch and keeps the old member
   assert.equal(reloaded.get('user:alice').groupId, other.id);
 });
 
-test('per-Session model editing survives reuse and return but does not affect other members or replacements', async t => {
+test('an existing Session keeps the model it runs; a group edit re-applies it, a replacement starts from it', async t => {
   const f = await fixture(t);
   await f.store.updateGroup('default', groupModel);
-  const other = await f.store.createGroup('Other');
   await f.store.create('user', 'alice', { groupId: 'default' });
   await f.store.create('user', 'bob', { groupId: 'default' });
   await f.store.update('user:alice', { sessionId: 'session-a' });
   await f.store.update('user:bob', { sessionId: 'session-b' });
   f.states.set('session-a', { state: 'bound', path: '/workspace' });
   f.states.set('session-b', { state: 'bound', path: '/workspace' });
-  const result = await f.apply([{ op: 'member.model', key: 'user:alice', sessionId: 'session-a', selection: customModel }]);
-  assert.equal(result.ok, true, result.error);
-  assert.deepEqual(f.store.get('user:alice').sessionSelection, customModel);
-  assert.equal(f.store.get('user:bob').sessionSelection, undefined);
-  assert.equal(f.store.group('default').model, 'base');
-  assert.deepEqual((await f.view()).groups[0].members.find(row => row.id === 'alice').sessionSelection, customModel);
-  await f.store.update('user:alice', { groupId: other.id });
-  await f.apply([{ op: 'member.update', key: 'user:alice', patch: { groupId: 'default' } }]);
-  assert.deepEqual(f.store.get('user:alice').sessionSelection, customModel);
-  await f.provisioner.ensure(f.store.get('user:alice'), f.store.group('default'));
+  // A model switched on the DSH Session page must survive the next message,
+  // including the first one after a restart: routing never re-selects it.
+  const reused = await f.provisioner.ensure(f.store.get('user:alice'), f.store.group('default'));
+  assert.equal(reused.sessionId, 'session-a');
+  assert.equal(reused.created, false);
+  assert.deepEqual(f.selected, [], 'no model is selected on an existing Session');
+  // An explicit group edit is the one thing that changes existing Sessions.
   await f.router.reapplyGroup('default');
-  assert.equal(f.selected.some(row => row.id === 'session-a' && row.selection.model === 'base'), false);
-  assert.equal(f.selected.some(row => row.id === 'session-b' && row.selection.model === 'base'), true);
+  assert.deepEqual(f.selected.map(row => row.id).sort(), ['session-a', 'session-b']);
   f.states.set('session-a', { state: 'archived', path: '/workspace' });
-  await f.provisioner.ensure(f.store.get('user:alice'), f.store.group('default'));
-  assert.equal(f.store.get('user:alice').sessionSelection, undefined);
+  const replaced = await f.provisioner.ensure(f.store.get('user:alice'), f.store.group('default'));
+  assert.equal(replaced.created, true);
   assert.deepEqual(f.selected.at(-1).selection, groupModel, 'replacement uses group defaults');
-});
-
-test('model edits reject wrong Session ids, malformed models and unsupported efforts before side effects', async t => {
-  const f = await fixture(t);
-  await f.store.create('user', 'alice', { groupId: 'default' });
-  await f.store.update('user:alice', { sessionId: 'session-a' });
-  f.states.set('session-a', { state: 'bound', path: '/workspace' });
-  for (const patch of [
-    { sessionId: 'old-session', selection: customModel },
-    { selection: { provider: 'p', model: 'missing' } },
-    { selection: { provider: 'p', model: 'custom', reasoningEffort: 'low' } },
-    { selection: { provider: 42, model: 'custom' } },
-  ]) {
-    const result = await f.apply([{ op: 'member.model', key: 'user:alice', sessionId: 'session-a', ...patch }]);
-    assert.equal(result.ok, false);
-  }
-  assert.deepEqual(f.selected, []);
-});
-
-test('an asynchronous model update cannot save its override onto a replacement binding', { timeout: 3000 }, async t => {
-  const f = await fixture(t);
-  await f.store.create('user', 'alice', { groupId: 'default' });
-  await f.store.update('user:alice', { sessionId: 'session-a' });
-  f.states.set('session-a', { state: 'bound', path: '/workspace' });
-  let resume;
-  let entered;
-  const gate = new Promise(resolve => { resume = resolve; });
-  const ready = new Promise(resolve => { entered = resolve; });
-  f.deps.provisioner.applyModel = async () => { entered(); await gate; return customModel; };
-  const operation = f.apply([{ op: 'member.model', key: 'user:alice', sessionId: 'session-a', selection: customModel }]);
-  await ready;
-  await f.store.update('user:alice', { sessionId: 'session-new' });
-  resume();
-  const result = await operation;
-  assert.equal(result.ok, false);
-  assert.equal(f.store.get('user:alice').sessionId, 'session-new');
-  assert.equal(f.store.get('user:alice').sessionSelection, undefined);
 });

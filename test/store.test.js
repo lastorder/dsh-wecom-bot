@@ -464,35 +464,30 @@ test('binding CAS also guards edits between the provisioner check and the store 
   await store.flush();
 });
 
-test('reusing a Session refuses a binding changed during catalog or model awaits', async () => {
-  for (const stage of ['catalog', 'model']) {
-    const store = createStore({ directory: await directory(), onError: fail });
-    await store.load();
-    const target = await store.createGroup('新分组');
-    await store.updateGroup('default', { provider: 'p', model: 'm' });
-    await store.create('user', 'alice', { groupId: 'default' });
-    const binding = await store.update('user:alice', { sessionId: 'existing-session' });
-    const entered = deferred();
-    const complete = deferred();
-    const provisioner = testProvisioner(store, {
-      async load() {
-        if (stage === 'catalog') { entered.resolve(); await complete.promise; }
-        return { hiddenReason: () => undefined };
-      },
-      async select(_id, selection) {
-        if (stage === 'model') { entered.resolve(); await complete.promise; }
-        return selection;
-      },
-    });
-    const pending = provisioner.ensure(binding, store.group('default'));
-    const rejected = assert.rejects(pending, SessionBindingChangedError);
-    await entered.promise;
-    await store.update('user:alice', { groupId: target.id });
-    complete.resolve();
-    await rejected;
-    assert.equal(store.get('user:alice').sessionId, '');
-    await store.flush();
-  }
+test('reusing a Session refuses a binding changed during the catalog await', async () => {
+  const store = createStore({ directory: await directory(), onError: fail });
+  await store.load();
+  const target = await store.createGroup('新分组');
+  await store.updateGroup('default', { provider: 'p', model: 'm' });
+  await store.create('user', 'alice', { groupId: 'default' });
+  const binding = await store.update('user:alice', { sessionId: 'existing-session' });
+  const entered = deferred();
+  const complete = deferred();
+  const provisioner = testProvisioner(store, {
+    async load() {
+      entered.resolve();
+      await complete.promise;
+      return { hiddenReason: () => undefined };
+    },
+  });
+  const pending = provisioner.ensure(binding, store.group('default'));
+  const rejected = assert.rejects(pending, SessionBindingChangedError);
+  await entered.promise;
+  await store.update('user:alice', { groupId: target.id });
+  complete.resolve();
+  await rejected;
+  assert.equal(store.get('user:alice').sessionId, '');
+  await store.flush();
 });
 
 test('routing refuses an old-group Session after an operator moves or removes its binding', async () => {

@@ -2,8 +2,8 @@
 // DSH Settings panel that hosts it (real DSH token values, the panel geometry
 // from ui-settings-general, the primitives' own CSS and Modal structure), then
 // screenshot it with Google Chrome:
-//   node scripts/preview.mjs [--dark] [--empty] [--session]
-// Output: preview/index.html and preview/settings[-dark|-empty|-session].png.
+//   node scripts/preview.mjs [--dark] [--empty] [--person]
+// Output: preview/index.html and preview/settings[-dark|-empty|-person].png.
 // It is the README's screenshot tool, not a substitute for checking the live page.
 import { execFileSync } from 'node:child_process';
 import { existsSync } from 'node:fs';
@@ -15,8 +15,8 @@ const root = resolve(dirname(fileURLToPath(import.meta.url)), '..');
 const out = resolve(root, 'preview');
 const dark = process.argv.includes('--dark');
 const empty = process.argv.includes('--empty');
-// The Session details: the member table's pill opens them, nothing navigates.
-const session = process.argv.includes('--session');
+// A member's details: the name opens them (note, group, notice preference).
+const person = process.argv.includes('--person');
 const read = path => readFile(resolve(root, path), 'utf8');
 
 const now = Date.now();
@@ -67,7 +67,7 @@ const state = {
         id: 'default', name: '默认分组', isDefault: true,
         workspace: '', workspaceTitle: '企业微信', workspacePath: PLUGIN_WS,
         // No model of its own: the header says it follows the DSH default.
-        provider: '', model: '', effectiveProvider: '', effectiveModel: '', preset: '',
+        provider: '', model: '', effectiveProvider: '', effectiveModel: '', preset: '', permission: 'read-only',
         memberCount: empty ? 0 : 3, messages: empty ? 0 : 20, lastSeenAt: now - 90_000,
         members: empty ? [] : [
           {
@@ -75,7 +75,7 @@ const state = {
             sessionId: '934bf135-e3e5-4c8e-9784-45ddc1457c05', sessionTitle: '周报整理',
             sessionState: 'bound', sessionRunning: false,
             sessionModel: { provider: 'deepseek-account', model: 'deepseek-reasoner', reasoningEffort: 'high' },
-            sessionPreset: 'standard', sessionContext: { used: 12_300, window: 128_000 },
+            sessionPreset: 'standard', sessionPermission: 'read-only', sessionContext: { used: 12_300, window: 128_000 },
             messages: 14, lastSeenAt: now - 90_000, createdAt: now - 3_600_000,
           },
           {
@@ -88,7 +88,7 @@ const state = {
             sessionId: '5b19e0f2-6d3a-4a1e-9d3f-1a2b3c4d5e6f', sessionTitle: '群里的运维问答',
             sessionState: 'bound', sessionRunning: true,
             sessionModel: { provider: 'deepseek-account', model: 'deepseek-chat' },
-            sessionPreset: 'ptc', sessionContext: { used: 41_000, window: 128_000 },
+            sessionPreset: 'ptc', sessionPermission: 'workspace-write', sessionContext: { used: 41_000, window: 128_000 },
             messages: 4, lastSeenAt: now - 600_000, createdAt: now - 1_800_000,
           },
         ],
@@ -96,7 +96,7 @@ const state = {
       {
         id: 'g1', name: '同事', isDefault: false,
         workspace: REPO, workspaceTitle: 'dsh-wecom-bot', workspacePath: REPO,
-        provider: 'deepseek-account', model: 'deepseek-reasoner', reasoningEffort: 'high', preset: 'ptc',
+        provider: 'deepseek-account', model: 'deepseek-reasoner', reasoningEffort: 'high', preset: 'ptc', permission: 'workspace-write',
         effectiveProvider: 'deepseek-account', effectiveModel: 'deepseek-reasoner', effectiveReasoningEffort: 'high',
         memberCount: empty ? 0 : 1, messages: 0,
         members: empty ? [] : [
@@ -105,13 +105,14 @@ const state = {
             sessionId: '0dd82b7f-516c-41dc-b0a0-ac95e596a05a', sessionTitle: '企业微信 Bot 插件开发',
             sessionState: 'bound', sessionRunning: true,
             sessionModel: { provider: 'deepseek-account', model: 'deepseek-reasoner', reasoningEffort: 'high' },
-            sessionPreset: 'standard', sessionContext: { used: 61_500, window: 128_000 },
+            sessionPreset: 'standard', sessionPermission: 'workspace-write', sessionContext: { used: 61_500, window: 128_000 },
             messages: 6, lastSeenAt: now - 3 * 3_600_000, createdAt: now - 86_400_000,
           },
         ],
       },
     ],
   },
+  permissions: { available: true, modes: ['read-only', 'workspace-write', 'danger-full-access'] },
   models: {
     choices: [
       { provider: 'deepseek-account', providerName: 'DeepSeek', model: 'deepseek-chat', name: 'DeepSeek Chat' },
@@ -280,6 +281,11 @@ const icons = {
   IconCopyOutlineRegular: icon('M5.5 5.5h8v8h-8ZM10.5 5.5v-3h-8v8h3'),
   IconTrashOutlineRegular: icon('M2.5 4.5h11M6 4.5V2.5h4v2M4 4.5l.8 9h6.4l.8-9M6.5 7v4M9.5 7v4'),
   IconPlusOutlineRegular: icon('M8 2.5v11M2.5 8h11'),
+  IconRightUpOutlineRegular: icon('M5 11 11 5M6 5h5v5'),
+  IconFolderOpenOutlineRegular: icon('M1.5 12.5v-9h4l1.5 1.5h5.5v2M1.5 12.5l2-5.5h11l-2 5.5Z'),
+  IconShieldOutlineRegular: icon('M8 1.8 13 3.5v4c0 3.2-2.2 5.6-5 6.7-2.8-1.1-5-3.5-5-6.7v-4Z'),
+  IconThinkOutlineRegular: icon('M8 2a4.5 4.5 0 0 0-2.5 8.2V12h5v-1.8A4.5 4.5 0 0 0 8 2ZM6 14h4'),
+  IconAgentPresetOutlineRegular: icon('M2.5 2.5h4.5v4.5h-4.5ZM9 2.5h4.5v4.5H9ZM2.5 9h4.5v4.5h-4.5ZM9 9h4.5v4.5H9Z'),
 };
 const primitives = {
   ...icons,
@@ -338,9 +344,7 @@ plugin.apply({
 if (!section || section.options.id !== 'wecom-bot') throw new Error('the plugin did not register its settings.section entry');
 page = section.component;
 ReactDOM.createRoot(document.getElementById('root')).render(page({ id: section.options.id, close() {} }));
-// Groups open folded; the preview unfolds the first one to show its members.
-if (!${empty}) setTimeout(() => { document.querySelector('.wcb-group-toggle')?.click(); }, 200);
-if (${session}) setTimeout(() => { document.querySelector('[aria-label="查看 张三 的会话详情"]')?.click(); }, 450);
+if (${person}) setTimeout(() => { document.querySelector('[aria-label="张三 的详情"]')?.click(); }, 450);
 // Report the rendered height so the screenshot is cut to the page.
 setTimeout(() => { document.title = 'H=' + Math.ceil(document.documentElement.scrollHeight); }, 1400);
 </script></body></html>`;
@@ -352,7 +356,7 @@ console.log(file);
 
 const chrome = '/Applications/Google Chrome.app/Contents/MacOS/Google Chrome';
 if (existsSync(chrome)) {
-  const png = resolve(out, `settings${dark ? '-dark' : ''}${empty ? '-empty' : ''}${session ? '-session' : ''}.png`);
+  const png = resolve(out, `settings${dark ? '-dark' : ''}${empty ? '-empty' : ''}${person ? '-person' : ''}.png`);
   const flags = ['--headless=new', '--disable-gpu', '--hide-scrollbars', '--force-device-scale-factor=1', '--virtual-time-budget=3000'];
   // Measure at the real width first, then screenshot exactly that tall.
   let height = 1600;

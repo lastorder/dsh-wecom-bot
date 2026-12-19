@@ -111,18 +111,26 @@ export function sessionPermission(summary: SessionSummary | undefined): string |
   return PERMISSION_MODES.find(matches) ?? 'custom';
 }
 
-/** Context occupancy of the Session, from the `contextPressure` projection. */
-export function sessionContext(summary: SessionSummary | undefined): ContextUsage | undefined {
-  const value = summary?.projections?.values?.contextPressure;
+/** Context occupancy from one `contextPressure` projection value (a list summary's or a baseline's). */
+export function contextUsageOf(value: unknown): ContextUsage | undefined {
   if (!value || typeof value !== 'object') return undefined;
+  const record = value as Record<string, unknown>;
   const tokens = (raw: unknown): number | undefined =>
     typeof raw === 'number' && Number.isFinite(raw) && raw >= 0 ? Math.round(raw) : undefined;
   // `projectedTokens` follows the surface movement since the last request, so it
   // is what the *next* request will carry; it falls back to the last sample.
-  const used = tokens(value.projectedTokens) ?? tokens(value.pressureTokens);
+  const used = tokens(record.projectedTokens) ?? tokens(record.pressureTokens);
   if (used === undefined) return undefined;
-  const window = tokens(value.contextWindow);
+  const window = tokens(record.contextWindow);
   return { used, ...(window ? { window } : {}) };
+}
+
+/**
+ * Context occupancy of the Session, from the `contextPressure` projection of
+ * its list summary. DSH ≥ 0.2.2 leaves it out of summaries; see `contexts.ts`.
+ */
+export function sessionContext(summary: SessionSummary | undefined): ContextUsage | undefined {
+  return contextUsageOf(summary?.projections?.values?.contextPressure);
 }
 
 /**

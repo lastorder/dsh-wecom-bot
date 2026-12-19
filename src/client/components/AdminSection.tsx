@@ -4,7 +4,8 @@ import type { BridgeStateView, GroupView, NotifyMode } from '../../shared/protoc
 import { useStoreApply, useStoreSettingsSave } from '../hooks.ts';
 import { addMember, displayPath, personKey, scopeIncludes, scopeSummary, setLabel, setNotifyMode, toggle, toggleScope } from '../model.ts';
 import { IconChevronRight, IconPlus } from './icons.tsx';
-import { Dialog, Editor, FactRow, FormFooter, Notice, PersonButton, PersonDialog, Section, Select } from './ui.tsx';
+import { NotifySelect } from './MembersList.tsx';
+import { Dialog, Editor, FactRow, FormFooter, Notice, PersonButton, PersonDialog, Section, Select, SettingRow } from './ui.tsx';
 
 /**
  * 管理员: who may create and switch Sessions (/new, /session), approve
@@ -74,7 +75,7 @@ export function AdminSection({ state, disabled, onChanged }: {
       id="admins"
       title="管理员"
       count={draft.adminUserIds.length ? `${draft.adminUserIds.length} 人` : undefined}
-      description="可以在单聊中新建或切换会话（/new、/session）、审批工具调用，并按下方通知设置接收通知范围内会话的通知。关闭某位管理员的广播后，TA 不再收到其他会话的结果、提问、审批和错误；自己的会话与系统通知仍照常接收。管理员无需加入分组。"
+      description="管理员可以在单聊中用 /new、/session 新建或切换会话、审批工具调用，并接收通知范围内会话的通知；无需加入分组。"
       actions={
         <Button variant="outline" size="sm" icon={<IconPlus size={14} />} disabled={busy} aria-label="添加管理员" onClick={() => setPicking(true)}>
           添加
@@ -83,23 +84,6 @@ export function AdminSection({ state, disabled, onChanged }: {
     >
       {routing.error && <Notice tone="error">{routing.error}</Notice>}
       {save.error && <Notice tone="error">{save.error}</Notice>}
-
-      <div className="wcb-switch-row">
-        <Switch
-          checked={draft.fileUploadCardEnabled}
-          disabled={busy}
-          label="收到文件时显示上传提示卡片"
-          onChange={next => { void apply({ fileUploadCardEnabled: next }); }}
-        />
-        <span>{draft.fileUploadCardEnabled ? '收到文件时显示上传提示卡片' : '不显示上传提示卡片'}</span>
-      </div>
-      <p className="wcb-hint">
-        卡片会说明文件大小、单文件 20 MB 的上传限制和简单静态检查结果；默认开启。关闭后仍会发送已提交提示，并在发现风险时给出警告。
-      </p>
-
-      <p className="wcb-hint">
-        每位成员、每位管理员都有自己独立的「企业微信通知偏好」：全部接收 / 部分接收（仅问答与审批）/ 完全不接收，默认全部接收。用户可在企微单聊发送 /notify 设置，管理员和成员也可以在各自名称旁的「通知偏好」下拉框修改。个人偏好只影响发给本人的自动通知（自己的会话与管理员广播都包括），手动「发送至企业微信」和系统通知不受影响。
-      </p>
 
       {draft.adminUserIds.length === 0 ? (
         <p className="wcb-empty-line">还没有管理员：没有人可以切换会话、审批工具调用或接收其他会话的通知。</p>
@@ -179,6 +163,20 @@ export function AdminSection({ state, disabled, onChanged }: {
           </div>
         </div>
       )}
+
+      <div className="wcb-card">
+        <SettingRow
+          title="收到文件时发送上传提示卡片"
+          description="说明单文件 20 MB 的上传限制和静态检查结果。关闭后仍会发送「已提交」提示，发现风险时照常警告。"
+        >
+          <Switch
+            checked={draft.fileUploadCardEnabled}
+            disabled={busy}
+            label="收到文件时发送上传提示卡片"
+            onChange={next => { void apply({ fileUploadCardEnabled: next }); }}
+          />
+        </SettingRow>
+      </div>
 
       <AdminPicker
         open={picking}
@@ -281,7 +279,7 @@ function AdminRow({ id, label, groupName, groups, broadcastMuted, notifyMode, di
   return (
     <li className="wcb-admin-row">
       <div className="wcb-row-line">
-        <PersonButton kind="user" name={name} label={`${name} 的详情`} disabled={disabled} onClick={() => setDetails(true)} />
+        <PersonButton kind="user" admin name={name} label={`${name} 的详情`} disabled={disabled} onClick={() => setDetails(true)} />
         <span className="wcb-spacer" />
         {groupName ? <span className="wcb-row-meta">分组：{groupName}</span> : (
           <button
@@ -293,28 +291,19 @@ function AdminRow({ id, label, groupName, groups, broadcastMuted, notifyMode, di
           </button>
         )}
       </div>
-      <div className="wcb-switch-row">
-        <Switch
-          checked={!broadcastMuted}
-          disabled={disabled}
-          label={`管理员 ${name} 接收其他会话广播`}
-          onChange={onBroadcast}
-        />
-        <span>{broadcastMuted ? '不接收其他会话广播' : '接收其他会话广播'}</span>
+      <div className="wcb-admin-settings">
+        <SettingRow title="接收其他会话的广播" description="关闭后只收到自己的会话、当前切换到的会话和系统通知。">
+          <Switch
+            checked={!broadcastMuted}
+            disabled={disabled}
+            label={`管理员 ${name} 接收其他会话广播`}
+            onChange={onBroadcast}
+          />
+        </SettingRow>
+        <SettingRow title="企业微信通知" description="只影响自动通知；TA 也可以在单聊发送 /notify 自己设置。">
+          <NotifySelect value={notifyMode} disabled={disabled} label={`管理员 ${name} 的企业微信通知偏好`} compact onChange={onNotify} />
+        </SettingRow>
       </div>
-      <label className="wcb-field">
-        <span className="wcb-field-label">企业微信通知偏好</span>
-        <Select
-          value={notifyMode}
-          disabled={disabled}
-          aria-label={`管理员 ${name} 的企业微信通知偏好`}
-          onChange={event => { onNotify(event.target.value as NotifyMode); }}
-        >
-          <option value="all">全部接收</option>
-          <option value="interactive">部分接收（仅问答与审批）</option>
-          <option value="none">完全不接收</option>
-        </Select>
-      </label>
       {assigning && !groupName && (
         <Editor>
           <label className="wcb-field">

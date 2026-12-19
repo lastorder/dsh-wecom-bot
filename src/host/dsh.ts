@@ -180,6 +180,11 @@ export interface SessionCreateRequest {
   readonly agentPreset?: string;
 }
 
+/** One non-activating projection read of a Session (`sessionController.projections`). */
+export type SessionProjectionsResult =
+  | { readonly kind: 'sequenced' | 'migration-required'; readonly values?: { readonly [key: string]: unknown } }
+  | null;
+
 export interface SessionController {
   prompt(request: PromptRequest, signal: AbortSignal): Promise<unknown>;
   cancel(request: { readonly sessionId: string }): unknown;
@@ -188,10 +193,23 @@ export interface SessionController {
   create(request: SessionCreateRequest): Promise<{ readonly sessionId: string; readonly agentPreset?: string }>;
   /** Install a Session-local model; also saves the deployment default. */
   selectModel(request: ModelSelectionValue & { readonly sessionId: string }): Promise<{ readonly selected: ModelSelectionValue }>;
+  /**
+   * Read one Session's exact projections without activating it. Needed for the
+   * values DSH ≥ 0.2.2 leaves out of `list` summaries (`contextPressure`).
+   */
+  projections?(request: { readonly sessionId: string }, signal: AbortSignal): Promise<SessionProjectionsResult>;
   /** Resume (or find) the Agent that owns one Session, for a Host API domain. */
   resolveAgent(sessionId: string): Promise<ApiSessionAgentResult>;
-  /** Every currently routable provider/model pair. */
-  modelCatalog(): Promise<ModelCatalog>;
+  /**
+   * Every currently routable provider/model pair. Only DSH ≤ 0.2.1 has it; later
+   * releases moved the catalog to the `modelController` service.
+   */
+  modelCatalog?(): Promise<ModelCatalog>;
+}
+
+/** DSH's Host `modelController` service (the `models` Remote namespace). */
+export interface ModelController {
+  catalog(): Promise<ModelCatalog>;
 }
 
 /** The slice of a Cordis context this plugin reads services through. */

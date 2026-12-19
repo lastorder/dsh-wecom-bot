@@ -55,6 +55,11 @@ export const STYLES = /* css */ `
 .wcb-spacer { flex: 1; min-width: 0; }
 .wcb-mono { font-family: var(--wcb-mono); font-size: 12px; }
 .wcb-muted { color: var(--wcb-text-3); }
+/* Read by screen readers only (a fact's label beside its icon, a Session's state beside its dot). */
+.wcb-sr {
+  position: absolute; width: 1px; height: 1px; margin: -1px; padding: 0; border: 0;
+  overflow: hidden; clip: rect(0 0 0 0); clip-path: inset(50%); white-space: nowrap;
+}
 
 /* Sections: a 14px title, a quiet count, actions on the right. */
 .wcb-section { display: flex; flex-direction: column; gap: 12px; min-width: 0; }
@@ -72,14 +77,15 @@ export const STYLES = /* css */ `
 
 /* DSH sidebar Session row: a display-only operator note, never part of the title. */
 .wcb-session-owner {
-  display: inline-block; flex: none; max-width: 96px; margin-inline-start: 4px;
-  padding: 0 6px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 999px;
+  display: inline-flex; align-items: center; gap: 4px; flex: none; max-width: 112px; margin-inline-start: 4px;
+  padding: 0 6px 0 4px; border: .5px solid var(--dsw-alias-border-l2); border-radius: 999px;
   background: var(--dsw-alias-bg-module-platform, var(--dsw-alias-settings-card-fill, transparent));
   color: var(--dsw-alias-label-secondary, var(--wcb-text-2));
-  font-size: 11px; line-height: 18px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis;
-  vertical-align: middle;
+  font-size: 11px; line-height: 18px; white-space: nowrap; vertical-align: middle;
 }
-.wcb-session-owner-hover { color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.wcb-session-owner-icon { flex: none; display: inline-flex; }
+.wcb-session-owner-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wcb-session-owner-hover { display: flex; align-items: center; gap: 6px; color: var(--dsw-alias-label-secondary); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 /* Assistant-message action row: send this reply to WeCom. Styled like DSH's
    own action icons (ui-chat MessageIconActions) so it matches its siblings. */
 .wcb-share-action {
@@ -160,6 +166,7 @@ export const STYLES = /* css */ `
   flex: none; display: inline-grid; place-items: center; width: 24px; height: 24px; border-radius: 50%;
 }
 .wcb-avatar[data-kind="user"] { color: var(--wcb-accent); background: color-mix(in srgb, var(--wcb-accent) 12%, transparent); }
+.wcb-avatar[data-admin] { background: color-mix(in srgb, var(--wcb-accent) 20%, transparent); }
 .wcb-avatar[data-kind="group"] { color: var(--wcb-warn-text); background: color-mix(in srgb, var(--wcb-warn) 16%, transparent); }
 .wcb-person {
   display: inline-flex; align-items: center; gap: 8px; min-width: 0; max-width: 100%; padding: 0;
@@ -171,66 +178,101 @@ export const STYLES = /* css */ `
 .wcb-person:hover:not(:disabled) .wcb-person-chevron { color: var(--wcb-text); }
 .wcb-person:disabled { cursor: default; opacity: .5; }
 .wcb-person:focus-visible { outline: var(--wcb-focus-width) solid var(--wcb-focus); outline-offset: 2px; border-radius: var(--wcb-radius-xs); }
+.wcb-admin-badge { flex: none; display: inline-flex; align-items: center; color: var(--wcb-accent); }
 .wcb-identity { display: flex; align-items: center; gap: 8px; min-width: 0; }
 
 /* Groups */
 .wcb-groups { display: flex; flex-direction: column; gap: 8px; }
-.wcb-group-head { display: flex; align-items: flex-start; gap: 12px; padding: 12px 16px; }
+.wcb-group-head { display: flex; flex-direction: column; gap: 4px; min-width: 0; padding: 12px 16px; }
+.wcb-group-title-row { display: flex; align-items: center; gap: 12px; min-width: 0; min-height: 28px; }
 .wcb-group-toggle {
-  flex: 1; min-width: 0; display: flex; flex-direction: column; align-items: stretch; gap: 2px; padding: 0;
+  flex: 1; min-width: 0; display: flex; align-items: center; gap: 8px; padding: 0;
   border: 0; background: none; color: inherit; font: inherit; text-align: left; cursor: pointer;
 }
 .wcb-group-toggle:focus-visible { outline: var(--wcb-focus-width) solid var(--wcb-focus); outline-offset: 4px; border-radius: var(--wcb-radius-xs); }
-.wcb-group-title-line { display: flex; align-items: center; gap: 8px; min-width: 0; min-height: 28px; }
 .wcb-chevron { flex: none; display: inline-flex; color: var(--wcb-text-3); transition: transform .14s ease, color .1s ease; }
 .wcb-group-toggle:hover .wcb-chevron, .wcb-section-toggle:hover .wcb-chevron { color: var(--wcb-text); }
 .wcb-group[data-open] .wcb-group-head .wcb-chevron, .wcb-section-toggle[aria-expanded="true"] .wcb-chevron,
 .wcb-scope-toggle[aria-expanded="true"] .wcb-chevron { transform: rotate(90deg); }
 .wcb-group-name { min-width: 0; font-size: 14px; font-weight: 500; line-height: 22px; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
 .wcb-group-count { flex: none; color: var(--wcb-text-3); font-size: 12px; line-height: 18px; }
-/* The overview names every fact a group owns; values wrap instead of hiding
-   behind an ellipsis, and the line is indented under the name. */
-.wcb-group-facts { padding-left: 22px; }
-.wcb-group-actions { flex: none; display: flex; align-items: center; gap: 8px; min-height: 28px; }
+/* The overview names every fact a group owns on one line, indented under the
+   name: an icon per fact, the label in the tooltip. Values keep their natural
+   width until the line is full; then each gives way with an ellipsis. */
+.wcb-fact-line {
+  display: flex; align-items: center; gap: 14px; min-width: 0; padding-left: 22px;
+  color: var(--wcb-text-2); font-size: 12px; line-height: 18px; white-space: nowrap; overflow: hidden;
+}
+.wcb-fact { position: relative; display: inline-flex; align-items: center; gap: 4px; flex: 0 1 auto; min-width: 32px; }
+.wcb-fact[data-fact="permission"] { flex-shrink: 0; }
+.wcb-fact-icon { flex: none; display: inline-flex; color: var(--wcb-text-3); }
+.wcb-fact-value { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wcb-fact[data-tone="warn"], .wcb-fact[data-tone="warn"] .wcb-fact-icon { color: var(--wcb-warn-text); }
 .wcb-group-error { margin: -4px 16px 12px 38px; color: var(--wcb-err); font-size: 12px; line-height: 18px; }
 .wcb-group > .wcb-editor { margin: 0 16px 14px; }
-.wcb-group-body { padding: 0 16px 8px; }
+.wcb-group-body { padding: 0 16px 4px; }
 .wcb-group-body > .wcb-empty { margin-bottom: 8px; }
 
-/* Members: a semantic table, left-aligned like every DSH list. */
-.wcb-table-scroll { overflow-x: auto; margin: 0 -16px; padding: 0 16px; }
-.wcb-table-scroll:focus-visible { outline: var(--wcb-focus-width) solid var(--wcb-focus); outline-offset: -2px; }
-.wcb-table { width: 100%; min-width: 790px; border-collapse: collapse; table-layout: fixed; }
-.wcb-table th, .wcb-table td { padding: 8px 12px 8px 0; text-align: left; vertical-align: middle; white-space: nowrap; }
-.wcb-table th:last-child, .wcb-table td:last-child { padding-right: 0; }
-.wcb-table th { border-top: .5px solid var(--wcb-line); color: var(--wcb-text-3); font-size: 12px; font-weight: 400; line-height: 18px; }
-.wcb-table td { border-top: .5px solid var(--wcb-line); overflow: hidden; text-overflow: ellipsis; }
-.wcb-col-session { width: 108px; }
-.wcb-col-model { width: 200px; }
-.wcb-col-effort { width: 108px; }
-.wcb-col-access { width: 128px; }
-.wcb-col-context { width: 140px; }
-.wcb-member-error td { white-space: normal; }
-
-/* The bound Session: a pill that opens its details, never navigates itself. */
-.wcb-session {
-  display: inline-flex; align-items: center; gap: 6px; max-width: 100%; height: 24px; padding: 0 6px 0 8px;
-  border: .5px solid var(--wcb-line-strong); border-radius: 999px; background: transparent;
-  color: var(--wcb-text-2); font: inherit; font-size: 12px; line-height: 18px; cursor: pointer;
+/* Members: read-only rows in shared columns, aligned by a subgrid. In the
+   Settings panel (too narrow for everything on one line) the first line is who
+   and the Session (a link into DSH); the second, indented under the Session,
+   is what it runs with in the group's own order — access, model, Agent preset —
+   and how full its context is. On a wider page those facts move up beside the
+   Session and the row is one line. Nothing scrolls sideways either way. */
+.wcb-group-body { container-type: inline-size; }
+.wcb-members {
+  display: grid; grid-template-columns: auto minmax(0, 1fr); column-gap: 10px;
+  list-style: none; margin: 0; padding: 0; overflow: hidden;
 }
-.wcb-session:hover:not(:disabled) { background: var(--wcb-hover); color: var(--wcb-text); }
-.wcb-session:focus-visible { outline: var(--wcb-focus-width) solid var(--wcb-focus); outline-offset: 2px; }
-.wcb-session:disabled { cursor: default; opacity: .5; }
-.wcb-session[data-running] { color: var(--wcb-text); }
-.wcb-session-chevron { display: inline-flex; color: var(--wcb-text-3); }
+.wcb-member {
+  grid-column: 1 / -1; display: grid; grid-template-columns: subgrid; align-items: center; row-gap: 3px; min-width: 0;
+  padding: 8px 0; border-top: .5px solid var(--wcb-line); font-size: 12px; line-height: 18px;
+}
+.wcb-member .wcb-identity, .wcb-member .wcb-person { min-width: max-content; max-width: none; }
+.wcb-member .wcb-person-name { flex: none; max-width: 88px; font-size: 13px; line-height: 20px; }
+.wcb-member .wcb-person-chevron { display: none; }
+.wcb-member > .wcb-error { grid-column: 1 / -1; padding-left: 32px; }
+.wcb-session-link {
+  justify-self: start; display: inline-flex; align-items: center; gap: 6px; min-width: 0; max-width: 100%;
+  margin-left: -6px; padding: 1px 6px; border: 0; border-radius: var(--wcb-radius-sm); background: none;
+  color: var(--wcb-text-2); font: inherit; text-align: left; cursor: pointer;
+}
+.wcb-session-link:hover { background: var(--wcb-hover); color: var(--wcb-text); }
+.wcb-session-link:focus-visible { outline: var(--wcb-focus-width) solid var(--wcb-focus); outline-offset: 1px; }
+.wcb-session-link[data-running] { color: var(--wcb-text); }
+.wcb-session-title { min-width: 0; white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+.wcb-session-open { flex: none; display: inline-flex; color: var(--wcb-text-3); }
+.wcb-session-link:hover .wcb-session-open { color: var(--wcb-text); }
+.wcb-member-facts { grid-column: 2; display: flex; align-items: center; gap: 14px; min-width: 0; overflow: hidden; }
+.wcb-member-fact { flex: none; display: inline-flex; align-items: center; gap: 4px; min-width: 0; color: var(--wcb-text-2); white-space: nowrap; }
+.wcb-member-model { flex: 0 1 auto; }
+.wcb-member-icon { flex: none; display: inline-flex; color: var(--wcb-text-3); }
+.wcb-member-text { min-width: 0; overflow: hidden; text-overflow: ellipsis; }
+.wcb-member-text[data-empty] { color: var(--wcb-text-3); }
+/* A Session that runs under another access than its group is the one worth noticing. */
+.wcb-member-fact[data-differs], .wcb-member-fact[data-differs] .wcb-member-icon { color: var(--wcb-warn-text); }
+.wcb-member-context { flex: none; display: inline-flex; }
+.wcb-member-unused { color: var(--wcb-text-3); white-space: nowrap; }
+.wcb-member-pending { grid-column: 2; min-width: 0; color: var(--wcb-text-3); white-space: nowrap; overflow: hidden; text-overflow: ellipsis; }
+/* Wide enough for everything on one line: name, Session, access, model, preset, context. */
+@container (min-width: 700px) {
+  .wcb-members { grid-template-columns: auto fit-content(220px) auto minmax(48px, max-content) auto auto 1fr; }
+  .wcb-member-facts { display: contents; }
+  .wcb-member-unused { grid-column: 3 / -1; }
+  .wcb-member-pending { grid-column: 2 / -1; }
+}
 
-/* Context occupancy: a short bar that turns amber and red as it fills. */
-.wcb-meter { display: inline-flex; align-items: center; gap: 8px; max-width: 100%; }
-.wcb-meter-track { flex: none; width: 36px; height: 4px; border-radius: 2px; background: var(--wcb-line); overflow: hidden; }
-.wcb-meter-fill { display: block; height: 100%; border-radius: inherit; background: var(--wcb-text-3); }
-.wcb-meter[data-level="warn"] .wcb-meter-fill { background: var(--wcb-warn); }
-.wcb-meter[data-level="high"] .wcb-meter-fill { background: var(--wcb-err); }
-.wcb-meter-text { color: var(--wcb-text-2); font-size: 12px; font-variant-numeric: tabular-nums; overflow: hidden; text-overflow: ellipsis; }
+/* Context occupancy: DSH's own composer ring (14px, 2px stroke) and a percentage;
+   the ring turns amber and red as it fills. */
+.wcb-meter { display: inline-flex; align-items: center; gap: 4px; max-width: 100%; }
+.wcb-ring { flex: none; }
+.wcb-ring-track { fill: none; stroke: var(--dsw-alias-border-l3, var(--wcb-line-strong)); stroke-width: 2; }
+.wcb-ring-fill { fill: none; stroke: var(--dsw-alias-label-tertiary, var(--wcb-text-3)); stroke-width: 2; stroke-linecap: round; }
+.wcb-meter[data-level="warn"] .wcb-ring-fill { stroke: var(--wcb-warn); }
+.wcb-meter[data-level="high"] .wcb-ring-fill { stroke: var(--wcb-err); }
+.wcb-meter-text { color: var(--wcb-text-2); font-size: 12px; font-variant-numeric: tabular-nums; }
+.wcb-meter[data-level="warn"] .wcb-meter-text { color: var(--wcb-warn-text); }
+.wcb-meter[data-level="high"] .wcb-meter-text { color: var(--wcb-err); }
 
 /* Native select dressed like DSH's settings selects. */
 .wcb-select {
@@ -243,11 +285,21 @@ export const STYLES = /* css */ `
 .wcb-select:focus-visible { outline: none; border-color: var(--wcb-focus); }
 .wcb-select:disabled { cursor: default; opacity: .5; }
 .wcb-select[data-compact] { height: 28px; padding: 0 24px 0 8px; border-radius: var(--wcb-radius-sm); font-size: 12px; line-height: 18px; background-position: right 7px center; }
-.wcb-table .wcb-select { width: 100%; }
 .wcb-input { width: 100%; }
 .wcb-input-row { display: flex; align-items: center; gap: 8px; min-width: 0; }
 .wcb-input-row > .wcb-input { flex: 1; }
-.wcb-number { width: 88px; }
+.wcb-number { width: 72px; }
+.wcb-number-row { display: inline-flex; align-items: center; gap: 8px; color: var(--wcb-text-2); }
+
+/* Setting rows, as on DSH's Settings pages: title and one line of description
+   on the left, the control on the right; rows inside a card are hairlined. */
+.wcb-setting { display: flex; align-items: center; gap: 16px; min-width: 0; padding: 12px 16px; }
+.wcb-card > .wcb-setting:not(:first-child), .wcb-card > .wcb-setting + .wcb-card-body { border-top: .5px solid var(--wcb-line); }
+.wcb-setting-text { flex: 1; min-width: 0; display: flex; flex-direction: column; gap: 2px; }
+.wcb-setting-title { color: var(--wcb-text); font-size: 13px; line-height: 20px; }
+.wcb-setting-desc { color: var(--wcb-text-3); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
+.wcb-setting-control { flex: none; display: flex; align-items: center; justify-content: flex-end; gap: 8px; }
+.wcb-setting-control .wcb-select { width: 176px; }
 
 /* Inline editors: a recessed well with stacked fields, actions at the end. */
 .wcb-editor {
@@ -265,7 +317,6 @@ export const STYLES = /* css */ `
 .wcb-footer-message[data-tone="error"] { color: var(--wcb-err); }
 .wcb-footer-message[data-tone="success"] { color: var(--wcb-ok); }
 .wcb-footer-message[data-tone="dirty"] { color: var(--wcb-warn-text); }
-.wcb-switch-row { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; color: var(--wcb-text-2); }
 .wcb-path { display: flex; align-items: center; gap: 4px; min-width: 0; }
 .wcb-path-text { flex: 1; min-width: 0; color: var(--wcb-text-2); font-family: var(--wcb-mono); font-size: 12px; line-height: 18px; overflow-wrap: anywhere; }
 
@@ -291,7 +342,11 @@ export const STYLES = /* css */ `
 .wcb-icon-button:hover:not(:disabled) { background: var(--wcb-hover); color: var(--wcb-text); }
 .wcb-icon-button:focus-visible { outline: var(--wcb-focus-width) solid var(--wcb-focus); outline-offset: 1px; }
 
-/* Administrators and their notification scope. */
+/* Administrators: each one's own settings sit in a recessed well under the name. */
+.wcb-admin-settings { margin: 8px 0 0 32px; border-radius: var(--wcb-radius-md); background: var(--wcb-well); }
+.wcb-admin-settings > .wcb-setting { padding: 8px 12px; }
+.wcb-admin-settings > .wcb-setting + .wcb-setting { border-top: .5px solid var(--wcb-line); }
+/* …and their notification scope. */
 .wcb-scope { padding: 10px 16px 12px; border-top: .5px solid var(--wcb-line); }
 .wcb-scope-head { display: flex; align-items: center; gap: 8px; min-height: 28px; }
 .wcb-scope-toggle {

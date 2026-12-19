@@ -14,8 +14,10 @@ import {
   type PluginConfig,
 } from './config.js';
 import type {
-  AgentDefaultModel, AgentPresetRegistry, HostContext, Logger, SessionEvent, SessionHandle, WorkspaceRegistry,
+  AgentDefaultModel, AgentPresetRegistry, HostContext, Logger, ModelController, SessionEvent, SessionHandle,
+  WorkspaceRegistry,
 } from './dsh.js';
+import { createContextService } from './contexts.js';
 import { pluginHome, type Journal } from './journal.js';
 import { createModelService, type ModelService } from './models.js';
 import { createObservationStore, type ObservationStore } from './observation.js';
@@ -106,6 +108,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       return registry && typeof registry.list === 'function' ? registry : undefined;
     },
   });
+  const contexts = createContextService({ sessionController: () => ctx.sessionController, log, journal });
   const store = createStore({
     directory: pluginHome(),
     onError: (error, stage) => {
@@ -132,6 +135,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   });
   const models: ModelService = createModelService({
     sessionController: ctx.sessionController,
+    modelController: () => ctx.get?.('modelController') as ModelController | undefined,
     defaults: () => ctx.get?.('agentDefaultModel') as AgentDefaultModel | undefined,
     log,
   });
@@ -147,6 +151,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     permissions,
     workspaces,
     catalogs,
+    contexts,
     bindings: store,
     bindingKey: binding => `${binding.kind}:${binding.id}`,
     journal,
@@ -274,7 +279,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       ...(settings.wsUrl ? { wsUrl: settings.wsUrl } : {}),
     });
     const created = createBridge({
-      ctx, client, settings, router, log, journal, observations, rounds, catalogs, status, scrub,
+      ctx, client, settings, router, log, journal, observations, rounds, catalogs, contexts, status, scrub,
       ops: sessionOps, workspaces, cards,
       titles,
       brokeredInteractions: Boolean(interactionTransport), notificationOnly: !interactionTransport,
@@ -356,7 +361,6 @@ export function createRuntime(options: RuntimeOptions): Runtime {
     const policy = createAccessPolicy(readBridgeSettings(config, store.settings()), { memberOf: () => undefined });
     return await buildRoutingView({
       store, provisioner, workspaces, models, presets, permissions, catalogs, observations, router,
-      ops: sessionOps,
       isAdmin: user => policy.isAdmin(user),
     });
   }
@@ -423,13 +427,20 @@ export function createRuntime(options: RuntimeOptions): Runtime {
   async function sessionOwners(): Promise<SessionOwnersView> {
     await store.load();
     const grouped = new Map<string, string[]>();
+    const add = (sessionId: string, note: string): void => {
+      const labels = grouped.get(sessionId) ?? [];
+      if (!labels.includes(note)) labels.push(note);
+      grouped.set(sessionId, labels);
+    };
     for (const binding of store.bindings()) {
       if (!binding.sessionId) continue;
       const note = store.label(bindingKey(binding.kind, binding.id));
-      if (!note) continue;
-      const labels = grouped.get(binding.sessionId) ?? [];
-      if (!labels.includes(note)) labels.push(note);
-      grouped.set(binding.sessionId, labels);
+      if (note) add(binding.sessionId, note);
+    }
+    // An administrator's `/new` / `/session` switch is where their private
+    // chat talks now; it is marked like a binding, by note or by role.
+    for (const pick of bridge?.adminSelections() ?? []) {
+      add(pick.sessionId, store.label(bindingKey('user', pick.user)) || '管理员');
     }
     const owners: Record<string, string> = {};
     for (const [sessionId, labels] of grouped) owners[sessionId] = labels.join(' · ');
@@ -481,7 +492,6 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       const policy = createAccessPolicy(readBridgeSettings(config, store.settings()), { memberOf: () => undefined });
       const result = await applyStoreOps({
         store, provisioner, workspaces, models, presets, permissions, router, catalogs, observations, log,
-        ops: sessionOps,
         isAdmin: user => policy.isAdmin(user),
       }, ops);
       if (result.changed > 0) catalogs.invalidate();
@@ -537,7 +547,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       const refresh = stateOptions.refresh === true;
       let sessions: BridgeStateView['sessions'] = null;
       let sessionsError: string | undefined;
-      if (refresh) catalogs.invalidate();
+      if (refresh) { catalogs.invalidate(); contexts.invalidate(); }
       try {
         const catalog = await catalogs.load({ force: refresh });
         sessions = catalogView(catalog, store.bindings().map(record => record.sessionId).filter(Boolean));

@@ -4,12 +4,12 @@ import type { JournalInfo, StoreSettings } from '../../shared/protocol.ts';
 import { useStoreSettingsSave } from '../hooks.ts';
 import { advancedSlice, settingsPatch, validateAdvanced } from '../model.ts';
 import { IconChevronRight } from './icons.tsx';
-import { CopyButton, Field, FormFooter } from './ui.tsx';
+import { CopyButton, Field, FormFooter, SettingRow } from './ui.tsx';
 
 /**
  * 高级设置 (folded): the private-deployment endpoint and the JSONL journal.
  *
- * Both live in the store's settings block. The endpoint is half of the
+ * Both live in the store's settings block, laid out as DSH's settings rows. The endpoint is half of the
  * connection, so saving it is the one edit on the page that reconnects the
  * Bot; the journal fields are adopted by the running Bot in place. The section
  * therefore keeps an explicit 保存 and writes one patch for the fields that moved.
@@ -19,24 +19,27 @@ function minutesText(ms: number): string {
   return `${Math.round(ms / 600) / 100} 分钟`;
 }
 
-/** A duration stored in milliseconds, edited in minutes. */
-function MinutesInput({ label, value, disabled, onChange }: {
-  label: string; value: number; disabled: boolean; onChange(ms: number): void;
+/** A number with its unit after it, as the control of a setting row. */
+function NumberInput({ label, value, unit, min, max, disabled, onChange }: {
+  label: string; value: number | ''; unit: string; min: number; max: number; disabled: boolean; onChange(value: number): void;
 }) {
   return (
-    <span className="wcb-switch-row">
+    <span className="wcb-number-row">
       <Input
         className="wcb-number"
-        type="number" min={1} max={1440} step={1}
-        value={Number.isFinite(value) ? Math.round(value / 600) / 100 : ''}
+        type="number" min={min} max={max} step={1}
+        value={value}
         disabled={disabled}
         aria-label={label}
-        onChange={event => onChange(Math.round(Number(event.target.value) * 60_000))}
+        onChange={event => onChange(Number(event.target.value))}
       />
-      <span>分钟</span>
+      <span>{unit}</span>
     </span>
   );
 }
+
+/** Milliseconds shown as minutes (two decimals at most). */
+const toMinutes = (ms: number): number | '' => (Number.isFinite(ms) ? Math.round(ms / 600) / 100 : '');
 
 export function AdvancedSection({ settings, journal, disabled, onChanged }: {
   settings: StoreSettings | undefined;
@@ -78,7 +81,7 @@ export function AdvancedSection({ settings, journal, disabled, onChanged }: {
       </div>
       {open && (
         <div className="wcb-card">
-          <div className="wcb-card-body wcb-advanced">
+          <div className="wcb-card-body">
             <Field
               label="WebSocket 地址"
               error={errors.wsUrl}
@@ -94,50 +97,42 @@ export function AdvancedSection({ settings, journal, disabled, onChanged }: {
                 onChange={event => setDraft(current => ({ ...current, wsUrl: event.target.value }))}
               />
             </Field>
-            <Field
-              label="审批有效期"
-              error={errors.approvalTimeoutMs}
-              hint="企业微信里的权限审批卡片在多久内可以点「批准 / 拒绝」，超时后卡片失效，DSH 页面仍可处理。修改即时生效，只影响之后发出的审批。"
-            >
-              <MinutesInput label="审批有效期（分钟）" value={draft.approvalTimeoutMs} disabled={disabled}
-                onChange={ms => setDraft(current => ({ ...current, approvalTimeoutMs: ms }))} />
-            </Field>
-            <Field
-              label="提问有效期"
-              error={errors.answerTimeoutMs}
-              hint="Agent 向你提问后，企业微信里可以回答多久；超时后退回 DSH 页面回答。修改即时生效，只影响之后发出的提问。"
-            >
-              <MinutesInput label="提问有效期（分钟）" value={draft.answerTimeoutMs} disabled={disabled}
-                onChange={ms => setDraft(current => ({ ...current, answerTimeoutMs: ms }))} />
-            </Field>
-            <Field
-              label="对话日志"
-              error={errors.logRetentionDays}
-              hint="每条企业微信消息写一行 JSONL（round.complete 及明细），Secret 等敏感字段已脱敏。修改即时生效，不会断开连接。"
-            >
-              <span className="wcb-switch-row">
-                <Switch checked={draft.logEnabled} disabled={disabled} label="记录对话日志"
-                  onChange={next => setDraft(current => ({ ...current, logEnabled: next }))} />
-                <span>{draft.logEnabled ? '记录，保留' : '不记录'}</span>
-                {draft.logEnabled && <>
-                  <Input
-                    className="wcb-number"
-                    type="number" min={1} max={365} step={1}
-                    value={draft.logRetentionDays}
-                    disabled={disabled}
-                    aria-label="日志保留天数"
-                    onChange={event => setDraft(current => ({ ...current, logRetentionDays: Number(event.target.value) }))}
-                  />
-                  <span>天</span>
-                </>}
-              </span>
-            </Field>
-            {journal?.directory && (
+          </div>
+          <SettingRow
+            title="审批有效期"
+            description="企业微信里的审批卡片多久内可以点「批准 / 拒绝」；超时后仍可在 DSH 页面处理。"
+            error={errors.approvalTimeoutMs}
+          >
+            <NumberInput label="审批有效期（分钟）" unit="分钟" min={1} max={1440} value={toMinutes(draft.approvalTimeoutMs)} disabled={disabled}
+              onChange={minutes => setDraft(current => ({ ...current, approvalTimeoutMs: Math.round(minutes * 60_000) }))} />
+          </SettingRow>
+          <SettingRow
+            title="提问有效期"
+            description="Agent 提问后，企业微信里可以回答多久；超时后退回 DSH 页面回答。"
+            error={errors.answerTimeoutMs}
+          >
+            <NumberInput label="提问有效期（分钟）" unit="分钟" min={1} max={1440} value={toMinutes(draft.answerTimeoutMs)} disabled={disabled}
+              onChange={minutes => setDraft(current => ({ ...current, answerTimeoutMs: Math.round(minutes * 60_000) }))} />
+          </SettingRow>
+          <SettingRow
+            title="对话日志"
+            description="每条企业微信消息写一行 JSONL，Secret 等敏感字段已脱敏。"
+          >
+            <Switch checked={draft.logEnabled} disabled={disabled} label="记录对话日志"
+              onChange={next => setDraft(current => ({ ...current, logEnabled: next }))} />
+          </SettingRow>
+          {draft.logEnabled && (
+            <SettingRow title="日志保留" description={journal?.directory && (
               <span className="wcb-path" title={journal.file}>
                 <span className="wcb-path-text">{journal.directory}</span>
                 <CopyButton text={journal.directory} label="复制日志目录" />
               </span>
-            )}
+            )} error={errors.logRetentionDays}>
+              <NumberInput label="日志保留天数" unit="天" min={1} max={365} value={draft.logRetentionDays} disabled={disabled}
+                onChange={days => setDraft(current => ({ ...current, logRetentionDays: days }))} />
+            </SettingRow>
+          )}
+          <div className="wcb-card-body">
             <FormFooter message={message} tone={tone}>
               {dirty && <Button variant="ghost" size="sm" disabled={save.saving}
                 onClick={() => { setDraft(advancedSlice(settings)); setAttempted(false); }}>放弃</Button>}

@@ -21,6 +21,7 @@ import type { WorkspaceService } from '../workspaces.js';
 import { NOTIFY_MODES, type ShareCandidate, type ShareRecipient, type ShareReplyResponse } from '../../shared/protocol.js';
 import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, switchSessionForAdmin, type CommandServices, type TargetInfo } from './commands.js';
 import { createAdminActionRegistry } from './admin-actions.js';
+import { createContextService, type ContextService } from '../contexts.js';
 import { createSessionDirectory, type SessionDirectory } from './directory.js';
 import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer, splitMessage } from './format.js';
 import { createReplayGuard, parseInbound, type InboundFile, type InboundImage, type InboundMessage } from './inbound.js';
@@ -69,6 +70,8 @@ export interface BridgeDeps {
   readonly observations?: ObservationStore;
   readonly rounds?: RoundTracker;
   readonly catalogs?: CatalogService;
+  /** Context occupancy reader shared with the page's member rows; the bridge builds its own when absent. */
+  readonly contexts?: ContextService;
   readonly status?: StatusTracker;
   /** DSH operations the Bot exposes (archive, compact, create). */
   readonly ops: SessionOperations;
@@ -101,6 +104,12 @@ export interface Bridge {
    * read or forwarded in WeCom. Only the reply's visible text is sent.
    */
   shareReply(sessionId: string, text: string, recipient?: ShareRecipient): Promise<ShareReplyResponse>;
+  /**
+   * The Session each administrator currently talks to after `/new` or
+   * `/session` in their own private chat. Memory only, like the switch itself;
+   * used for the display-only DSH Session-list marker.
+   */
+  adminSelections(): readonly { readonly user: string; readonly sessionId: string }[];
   readonly directory: SessionDirectory;
   readonly observations: ObservationStore;
   readonly rounds: RoundTracker;
@@ -158,8 +167,10 @@ export function createBridge(deps: BridgeDeps): Bridge {
     memberOf: message => router.store.get(bindingKeyFor(message))?.groupId,
   });
   let policy = policyFor();
+  const contexts = deps.contexts ?? createContextService({ sessionController: () => ctx.sessionController, log });
   const directory = createSessionDirectory(catalogs, {
     allow: entry => policy.adminWorkspaceAllowed(entry.group.path),
+    contexts,
   });
   const selection = createSelectionStore();
   const adminActions = createAdminActionRegistry();
@@ -1430,6 +1441,9 @@ export function createBridge(deps: BridgeDeps): Bridge {
 
   return {
     start, handleFrame, whenIdle, onTurnEnd, onQuestion, onApproval, onSessionError, shareReply, directory, observations, rounds,
+    adminSelections: () => selection.entries()
+      .filter(entry => entry.chat === entry.user && policy.isAdmin(entry.user))
+      .map(entry => ({ user: entry.user, sessionId: entry.sessionId })),
     updateSettings(next) {
       const adminsChanged = JSON.stringify(settings.adminUserIds) !== JSON.stringify(next.adminUserIds);
       const scopeChanged = JSON.stringify(settings.adminWorkspaces) !== JSON.stringify(next.adminWorkspaces);

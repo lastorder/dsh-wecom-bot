@@ -1,5 +1,5 @@
 import type { ModelCatalogView, ModelChoice, ModelSelection } from '../shared/protocol.js';
-import type { AgentDefaultModel, ModelCatalog, SessionController } from './dsh.js';
+import type { AgentDefaultModel, ModelCatalog, ModelController, SessionController } from './dsh.js';
 
 /**
  * The provider/model choices DSH offers, and the one place a Session-local
@@ -27,6 +27,8 @@ export interface ModelService {
 
 export interface ModelServiceOptions {
   readonly sessionController: Pick<SessionController, 'modelCatalog' | 'selectModel'>;
+  /** DSH's `modelController` service, read live; older hosts answer through `sessionController.modelCatalog`. */
+  readonly modelController?: () => ModelController | undefined;
   readonly defaults?: () => AgentDefaultModel | undefined;
   readonly ttlMs?: number;
   now?(): number;
@@ -73,8 +75,16 @@ export function createModelService(options: ModelServiceOptions): ModelService {
   let cached: { readonly view: ModelCatalogView; readonly at: number } | undefined;
   let inflight: Promise<ModelCatalogView> | undefined;
 
+  function readCatalog(): Promise<ModelCatalog> {
+    const controller = options.modelController?.();
+    if (controller && typeof controller.catalog === 'function') return controller.catalog();
+    const { sessionController } = options;
+    if (typeof sessionController.modelCatalog === 'function') return sessionController.modelCatalog();
+    return Promise.reject(new Error('DSH 没有提供模型列表服务'));
+  }
+
   async function fetchCatalog(): Promise<ModelCatalogView> {
-    const catalog = await options.sessionController.modelCatalog();
+    const catalog = await readCatalog();
     const view = toView(catalog, now());
     cached = { view, at: now() };
     return view;

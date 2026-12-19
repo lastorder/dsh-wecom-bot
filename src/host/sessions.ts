@@ -2,6 +2,7 @@ import type {
   BindingSessionState, BindingRecord, ContextUsage, GroupRecord, ModelSelection, PermissionMode,
 } from '../shared/protocol.js';
 import type { CatalogService, SessionCatalog } from './catalog.js';
+import type { ContextService } from './contexts.js';
 import type { SessionController } from './dsh.js';
 import type { ModelService } from './models.js';
 import type { PermissionService } from './permissions.js';
@@ -83,6 +84,8 @@ export interface SessionProvisionerOptions {
   readonly permissions?: PermissionService;
   readonly workspaces: WorkspaceService;
   readonly catalogs: CatalogService;
+  /** Reads the context occupancy DSH ≥ 0.2.2 no longer lists; absent ⇒ only what the catalog carries. */
+  readonly contexts?: ContextService;
   readonly bindings: Pick<PluginStore, 'get' | 'update'>;
   readonly bindingKey: (binding: BindingRecord) => string;
   /** How long a "missing Session" verdict is trusted before rebuilding the catalog. */
@@ -101,15 +104,10 @@ export function desiredSelection(group: GroupRecord): ModelSelection | undefined
   return { provider, model, ...(reasoningEffort ? { reasoningEffort } : {}) };
 }
 
-export function modelKey(selection: ModelSelection | undefined): string {
-  return selection ? `${selection.provider}/${selection.model}${selection.reasoningEffort ? `#${selection.reasoningEffort}` : ''}` : '';
-}
-
 export function createSessionProvisioner(options: SessionProvisionerOptions): SessionProvisioner {
   const journal = options.journal ?? { write() {} };
   const log = options.log ?? { warn() {} };
   const now = options.now ?? Date.now;
-  const applied = new Map<string, string>();
   /** Last forced catalog rebuild per Session: a missing Session stays missing,
    * so re-reading the whole DSH list on every settings-page poll would be
    * wasted work. One rebuild per window is enough to notice a new Session. */
@@ -144,12 +142,9 @@ export function createSessionProvisioner(options: SessionProvisionerOptions): Se
     }
   }
 
-  async function install(sessionId: string, selection: ModelSelection, force: boolean): Promise<ModelSelection | undefined> {
-    const key = modelKey(selection);
-    if (!force && applied.get(sessionId) === key) return undefined;
-    const selected = await options.models.select(sessionId, selection);
-    applied.set(sessionId, modelKey(selected));
-    return selected;
+  /** Select a model on one Session; DSH answers with what it actually selected. */
+  async function install(sessionId: string, selection: ModelSelection): Promise<ModelSelection> {
+    return await options.models.select(sessionId, selection);
   }
 
   return {
@@ -165,16 +160,10 @@ export function createSessionProvisioner(options: SessionProvisionerOptions): Se
       if (binding.sessionId) {
         const state = await classify(binding.sessionId);
         assertCurrent(binding);
-        if (state === 'bound' || state === 'blank') {
-          // An explicit model change takes effect with the next message.
-          const currentSelection = binding.sessionSelection ?? selection;
-          const model = currentSelection ? await install(binding.sessionId, currentSelection, false).catch(error => {
-            log.warn(`WeCom could not select the Session model: ${error instanceof Error ? error.message : String(error)}`);
-            return undefined;
-          }) : undefined;
-          assertCurrent(binding);
-          return { sessionId: binding.sessionId, binding, created: false, ...(model ? { model } : {}) };
-        }
+        // An existing Session keeps whatever model it runs now: the group's
+        // model is a creation default (and is re-applied only by a group edit),
+        // so a switch made on the DSH Session page is never undone here.
+        if (state === 'bound' || state === 'blank') return { sessionId: binding.sessionId, binding, created: false };
         journal.write({
           event: 'binding.session.replaced', level: 'warn',
           binding: options.bindingKey(binding), sessionId: binding.sessionId, state,
@@ -209,7 +198,7 @@ export function createSessionProvisioner(options: SessionProvisionerOptions): Se
       let model: ModelSelection | undefined;
       if (selection) {
         try {
-          model = await install(created.sessionId, selection, true);
+          model = await install(created.sessionId, selection);
         } catch (error) {
           log.warn(`WeCom could not select the Session model: ${error instanceof Error ? error.message : String(error)}`);
         }
@@ -218,7 +207,7 @@ export function createSessionProvisioner(options: SessionProvisionerOptions): Se
       return { sessionId: created.sessionId, binding: updated, created: true, ...(model ? { model } : {}) };
     },
     async applyModel(sessionId, selection) {
-      return await install(sessionId, selection, true) ?? selection;
+      return await install(sessionId, selection);
     },
     async applyPermission(sessionId, mode) {
       if (!options.permissions) throw new Error('当前 DSH 没有权限模式服务，无法设置工作区权限。');
@@ -230,6 +219,7 @@ export function createSessionProvisioner(options: SessionProvisionerOptions): Se
         const fresh = catalog.get(sessionId) || catalog.getBlank?.(sessionId) ? catalog : await freshCatalog(sessionId);
         const entry = fresh.get(sessionId) ?? fresh.getBlank?.(sessionId);
         if (entry) {
+          const context = await options.contexts?.read(sessionId, entry.context) ?? entry.context;
           return {
             title: entry.title,
             state: fresh.hiddenReason(sessionId) === 'blank' ? 'blank' : 'bound',
@@ -239,7 +229,7 @@ export function createSessionProvisioner(options: SessionProvisionerOptions): Se
             ...(entry.model ? { model: entry.model } : {}),
             ...(entry.preset ? { preset: entry.preset } : {}),
             ...(entry.permission ? { permission: entry.permission } : {}),
-            ...(entry.context ? { context: entry.context } : {}),
+            ...(context ? { context } : {}),
             ...(entry.turns !== undefined ? { turns: entry.turns } : {}),
             ...(entry.steps !== undefined ? { steps: entry.steps } : {}),
           };
