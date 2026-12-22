@@ -809,7 +809,7 @@ test('each administrator has their own notice preference defaulting to all, writ
   assert.equal(byLabel(root, '管理员 bob 的企业微信通知偏好').props.value, 'none', 'bob has his own value');
   assert.deepEqual(select.findAll(node => node.type === 'option').map(node => [node.props.value, text(node)]), [
     ['all', '全部接收'],
-    ['interactive', '部分接收（仅问答与审批）'],
+    ['interactive', '部分接收（企业微信接管时收结果）'],
     ['none', '完全不接收'],
   ]);
   await act(async () => { select.props.onChange({ target: { value: 'interactive' } }); });

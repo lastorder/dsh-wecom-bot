@@ -85,6 +85,9 @@ export function AdminSection({ state, disabled, onChanged }: {
       {routing.error && <Notice tone="error">{routing.error}</Notice>}
       {save.error && <Notice tone="error">{save.error}</Notice>}
 
+      <p className="wcb-hint">
+        每位成员、每位管理员都有自己独立的「企业微信通知偏好」：全部接收 / 部分接收（企业微信接管时收结果）/ 完全不接收，默认全部接收。部分接收会把你在企业微信发起或接管后的本轮结果发回企业微信；你回到 DSH 电脑端接管后不再重复推送，提问与审批仍会通知。可在企业微信单聊发送 /notify 设置，或发送「补结论」/ /conclusion 补取最新结论。
+      </p>
       {draft.adminUserIds.length === 0 ? (
         <p className="wcb-empty-line">还没有管理员：没有人可以切换会话、审批工具调用或接收其他会话的通知。</p>
       ) : (

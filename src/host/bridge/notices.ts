@@ -123,7 +123,8 @@ export const HELP_TEXT = [
   `- **/compact** — 压缩当前会话的上下文：${code('/compact')}（群聊里需要管理员）`,
   `- **/delete** — 归档当前会话，清空它的记忆：${code('/delete')} 后再发 ${code('/delete confirm')}（群聊里需要管理员）`,
   '- **/cancel** — 停止你的会话正在运行的回合',
-  '- **/notify** — 设置你在企业微信收到的通知：全部接收 / 部分接收（仅问答与审批）/ 完全不接收（单聊）',
+  '- **/notify** — 设置你在企业微信收到的通知：全部接收 / 部分接收（企业微信接管时收结果）/ 完全不接收（单聊）',
+  '- **/conclusion** — 补发当前会话最新一条助手结论，不新增一轮；也可以直接发送「补结论」',
   `- **/answer** — 回答 DSH 的提问：${code('/answer 验证码 选项序号或文字')}`,
   `- **/approve** — 允许本次工具调用：${code('/approve 验证码')}（管理员单聊，与 DSH 页面同时可用）`,
   `- **/deny** — 拒绝本次工具调用：${code('/deny 验证码')}`,
@@ -1128,7 +1129,7 @@ export function adminSettledCards(outcome: AdminCardOutcome, summary: string | u
 /** A person's notice preference in words, shared by the command, card and page. */
 export function notifyPreferenceLabel(mode: NotifyMode): string {
   switch (mode) {
-    case 'interactive': return '部分接收（仅问答与审批）';
+    case 'interactive': return '部分接收（企业微信接管时收结果）';
     case 'none': return '完全不接收';
     default: return '全部接收';
   }
@@ -1142,9 +1143,10 @@ export function notifySettingsText(mode: NotifyMode): string {
     `- ${field('当前', notifyPreferenceLabel(mode))}`,
     '',
     '1. 全部接收 — 本轮结果、错误、提问和审批都通知',
-    '2. 部分接收（仅问答与审批） — 只通知需要回答或决定的问题和审批',
+    '2. 部分接收 — 从企业微信发起或接管后，本轮结果和错误发回企业微信；你在 DSH 电脑端接管后不再重复推送结果；提问与审批仍会通知',
     '3. 完全不接收 — 不再自动通知（手动「发送至企业微信」和系统通知仍可用）',
     '',
+    '在企业微信接管后想补取最后结论，发送「补结论」或 /conclusion。',
     '点下面的按钮选择，或发送 /notify 1、/notify 2、/notify 3 修改；只影响你个人。',
   ].join('\n');
 }
@@ -1176,11 +1178,27 @@ export function notifySavedText(mode: NotifyMode): string {
   ].join('\n');
 }
 
+/** A `补结论` / `/conclusion` request when the current Session has no visible assistant text yet. */
+export function noConclusionText(): string {
+  return [
+    title('📭', '暂时没有可补发的结论'),
+    '> 当前会话还没有助手的可见回复；发送普通消息即可继续。',
+  ].join('\n');
+}
+
+/** `/conclusion` takes no arguments. */
+export function conclusionUsageText(): string {
+  return [
+    title('⚠️', '用法'),
+    `> 发送 ${code('/conclusion')} 补发当前会话最新的一条助手结论，也可以直接发送「补结论」。`,
+  ].join('\n');
+}
+
 /** The preference card behind `/notify`; the owner is checked when it is tapped. */
 export function notifyPreferenceCard(mode: NotifyMode, nonce: string): TemplateCard {
   const options: readonly (readonly [NotifyMode, string, string])[] = [
     ['all', '全部接收', '结果、错误、提问和审批都通知'],
-    ['interactive', '部分接收', '只通知问答与审批'],
+    ['interactive', '部分接收', '企微接管时收结果，问答审批照常'],
     ['none', '完全不接收', '不发送自动通知'],
   ];
   return {

@@ -6,6 +6,22 @@ export const MAX_INBOUND_BYTES = 6000;
 export const MAX_NOTICE_BYTES = 3500;
 export const MAX_REPLY_BYTES = 4000;
 
+/**
+ * Exact plain-language requests to re-deliver the latest conclusion instead of
+ * starting a new model turn. Only whole messages count (ignoring outer
+ * whitespace and trailing punctuation), so an ordinary prompt that merely
+ * mentions a conclusion is never swallowed.
+ */
+const CONCLUSION_REQUESTS: ReadonlySet<string> = new Set([
+  '补结论', '补发结论', '补充结论', '补一下结论', '重新发结论', '重新发送结论',
+  '把结论发给我', '把最后的结论发给我', '发一下结论', '给我最后的结论',
+]);
+
+export function isConclusionRequest(text: string): boolean {
+  const key = text.trim().replace(/[\s。.!！?？~～]+$/u, '').replace(/\s+/g, '');
+  return CONCLUSION_REQUESTS.has(key);
+}
+
 export function byteLength(text: string): number {
   return encoder.encode(text).length;
 }

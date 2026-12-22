@@ -219,7 +219,7 @@ export function NotifySelect({ value, disabled, label, compact, onChange }: {
       }}
     >
       <option value="all">全部接收</option>
-      <option value="interactive">部分接收（仅问答与审批）</option>
+      <option value="interactive">部分接收（企业微信接管时收结果）</option>
       <option value="none">完全不接收</option>
     </Select>
   );
