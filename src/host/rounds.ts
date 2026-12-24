@@ -59,6 +59,12 @@ export interface RoundTracker {
   awaitTurn(round: Round, requestId: string): void;
   /** Finish every round consumed by this turn; returns them. */
   onTurnEnd(summary: TurnSummary, notifiedChats?: readonly string[]): readonly Round[];
+  /**
+   * The WeCom chat waiting on request `requestId` of `sessionId`, or undefined
+   * when that request did not come from WeCom. Used to tell a WeCom prompt from
+   * a DSH-page prompt when the Session log admits the user message.
+   */
+  weComChat(requestId: string, sessionId: string): string | undefined;
   hasPending(sessionId: string): boolean;
   pending(): number;
   closeAll(outcome: 'interrupted'): void;
@@ -163,6 +169,10 @@ export function createRoundTracker(options: RoundTrackerOptions): RoundTracker {
       }
       expire();
       return finished;
+    },
+    weComChat(requestId, sessionId) {
+      const round = byRequest.get(requestId);
+      return round && round.sessionId === sessionId ? round.init.chatId : undefined;
     },
     hasPending(sessionId) {
       for (const round of byRequest.values()) if (round.sessionId === sessionId) return true;

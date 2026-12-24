@@ -88,6 +88,8 @@ export interface CommandServices {
     notifyMode(user: string): NotifyMode;
     setNotifyMode(user: string, mode: NotifyMode): Promise<void>;
   };
+  /** A WeCom answer/submission put this chat back in charge of the Session. */
+  markWeCom(sessionId: string, chat: string): void;
   /** The Session this sender talks to right now; never creates one. */
   current(message: InboundMessage): Promise<TargetInfo>;
   /** Archive `sessionId` and stop pointing any member at it. */
@@ -738,6 +740,7 @@ export async function runCommand(services: CommandServices, scope: CommandScope,
         await reply(`${title('📝', '已记录')} · 还需回答：${remaining.map(q => inline(q.id, 60)).join('、')}`);
       } else {
         const result = await state.submit({ answers: state.questions.map(q => state.answers.get(q.id)!) });
+        if (result !== 'closed') services.markWeCom(state.sessionId, message.chat);
         await reply(result === 'closed' ? interactionIgnoredText()
           : result === 'submitted' ? interactionSubmittedText('question') : title('✅', '答案已提交给 DSH'));
       }
@@ -761,6 +764,7 @@ export async function runCommand(services: CommandServices, scope: CommandScope,
       if (!state.active()) { await reply(interactionIgnoredText()); return; }
       const outcome = command.name === 'approve' ? 'allowed-once' : 'rejected';
       const result = await state.submit(outcome);
+      if (result !== 'closed') services.markWeCom(state.sessionId, message.chat);
       services.journal.write({ event: 'dsh.approval.answer', roundId: scope.round.id, sessionId: state.sessionId, toolName: state.toolName, callId: state.callId, outcome, submission: result });
       await reply(result === 'closed' ? interactionIgnoredText()
         : result === 'submitted' ? interactionSubmittedText('approval')

@@ -1,6 +1,7 @@
 import { randomUUID } from 'node:crypto';
 import type { TemplateCard, WSClient, WsFrame } from '@wecom/aibot-node-sdk';
 
+import { createActivityTracker, type ActivityTracker } from '../activity.js';
 import { createCatalogService, type CatalogService } from '../catalog.js';
 import type { BridgeSettings } from '../config.js';
 import { bindingKey, bindingKeyFor } from '../store.js';
@@ -10,6 +11,7 @@ import type {
 } from '../dsh.js';
 import { nullJournal, type Journal } from '../journal.js';
 import { createObservationStore, type ObservationStore } from '../observation.js';
+import { findLatestAssistantReply } from '../replies.js';
 import { createRoundTracker, type Round, type RoundTracker } from '../rounds.js';
 import { createStatusTracker, type StatusTracker } from '../status.js';
 import type { TurnSummary } from '../turns.js';
@@ -23,7 +25,7 @@ import { parseCommand, runCommand, createSessionForAdmin, sessionsForWorkspace, 
 import { createAdminActionRegistry } from './admin-actions.js';
 import { createContextService, type ContextService } from '../contexts.js';
 import { createSessionDirectory, type SessionDirectory } from './directory.js';
-import { byteLength, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer, splitMessage } from './format.js';
+import { byteLength, isConclusionRequest, limitBytes, MAX_INBOUND_BYTES, MAX_REPLY_BYTES, extractSessionPointer, splitMessage } from './format.js';
 import { createReplayGuard, parseInbound, type InboundFile, type InboundImage, type InboundMessage } from './inbound.js';
 import { downloadImages, ImageInputError, type ImageLimits } from './images.js';
 import { downloadInboundFile, FileInputError, type DownloadedFile, type FileUploadsService, uploadFileToDsh } from './files.js';
@@ -38,6 +40,7 @@ import {
   adminSelectionHintText, adminSettledCards, adminUnassignedText, approvalNotice, approvalWaitingNotice, code, inline, interactionIgnoredText,
   interactionSubmittedText, newSessionText, promptFailedNotice, questionNotice, reviewNotice, routingChangedText,
   sessionErrorNotice, sessionLabel, sessionSwitchedText, sharedReplyNotice, title, turnCompleteNotice, typeAnswerPrompt, unauthorizedText,
+  noConclusionText, conclusionUsageText,
   notifySettledCards,
 } from './notices.js';
 import { ackSummary, createOutbox, type NoticeKind } from './outbox.js';
@@ -86,6 +89,8 @@ export interface BridgeDeps {
   readonly cards?: CardMemory;
   /** Retires legacy synthetic titles so DSH names Sessions from their prompts. */
   readonly titles?: SessionTitler;
+  /** Which side is handling each Session; the Runtime keeps it across bridge rebuilds. */
+  readonly activity?: ActivityTracker;
 }
 
 export interface Bridge {
@@ -98,6 +103,8 @@ export interface Bridge {
   onQuestion(request: QuestionRequest, next: () => Promise<QuestionAnswer>, delivery?: InteractionDelivery): Promise<QuestionAnswer>;
   onApproval(request: ApprovalRequest, next: () => Promise<ApprovalOutcome>, delivery?: InteractionDelivery): Promise<ApprovalOutcome>;
   onSessionError(sessionId: string): Promise<readonly string[]>;
+  /** Observe a committed Session event to follow which side last took it over. */
+  onSessionEvent(session: SessionHandle, event: SessionEvent): void;
   /**
    * Re-send one finalized assistant reply to the chats that receive this
    * Session's notices (its bindings and scoped administrators), so it can be
@@ -133,6 +140,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
   const journal = deps.journal ?? nullJournal;
   const observations = deps.observations ?? createObservationStore();
   const rounds = deps.rounds ?? createRoundTracker({ journal });
+  const activity = deps.activity ?? createActivityTracker();
   const status = deps.status ?? createStatusTracker(journal);
   const scrub = deps.scrub ?? ((text: string) => text);
   const catalogs = deps.catalogs ?? createCatalogService({
@@ -155,11 +163,15 @@ export function createBridge(deps: BridgeDeps): Bridge {
    * preference and keep `all`; system notices and manual shares never pass
    * through here. Evaluated at enqueue and again at send.
    */
-  function canNotify(chat: string, kind: NoticeKind): boolean {
+  function canNotify(chat: string, kind: NoticeKind, sessionId?: string): boolean {
     if (kind === 'reply-share') return true;
     switch (router.store.notifyMode(chat)) {
       case 'all': return true;
-      case 'interactive': return INTERACTIVE_NOTICE_KINDS.has(kind);
+      case 'interactive':
+        // Questions and approvals always reach the person. A result or error
+        // follows the active WeCom chat back to WeCom; after the DSH page took
+        // over that Session, the same person does not get a duplicate copy.
+        return INTERACTIVE_NOTICE_KINDS.has(kind) || Boolean(sessionId && activity.activeFor(sessionId, chat));
       case 'none': return false;
     }
   }
@@ -184,7 +196,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
       // authorization that let the recipient receive it.
       return router.store.bindings().some(binding => binding.id === notice.chat) || policy.isAdmin(notice.chat);
     }
-    if (!canNotify(notice.chat, notice.kind)) return false;
+    if (!canNotify(notice.chat, notice.kind, notice.sessionId)) return false;
     const admin = policy.isAdmin(notice.chat);
     if (notice.interactionNonce && !interactions.isPending(notice.interactionNonce)) return false;
     // Approval recipients are scoped administrators only, never a bound member.
@@ -270,7 +282,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
         if (!broadcastOff(admin) || selection.get(admin, admin) === sessionId) chats.add(admin);
       }
     }
-    const unique = [...chats].filter(chat => canNotify(chat, reason));
+    const unique = [...chats].filter(chat => canNotify(chat, reason, sessionId));
     if (!unique.length) {
       journal.write({
         event: 'wecom.notify.skipped', level: 'warn', sessionId, reason,
@@ -293,7 +305,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     const { sessionId, sessionTitle, interactionNonce, card, memo, noFooter } = options;
     // Personal notice preferences govern automatic notices about Sessions.
     // A notice with no Session is a system or command notice and is not filtered.
-    const targets = sessionId ? chats.filter(chat => canNotify(chat, kind)) : chats;
+    const targets = sessionId ? chats.filter(chat => canNotify(chat, kind, sessionId)) : chats;
     if (card && memo) targets.forEach((_, index) => cards.remember(index ? `${card.task_id}_${index}` : card.task_id!, memo));
     targets.forEach((chat, index) => outbox.enqueue({
       chat, text, kind, ...(sessionId ? { sessionId } : {}), ...(interactionNonce ? { interactionNonce } : {}),
@@ -392,6 +404,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     workspaces: deps.workspaces,
     adminWorkspaces: router.store,
     notifyPreferences: router.store,
+    markWeCom: (sessionId, chat) => activity.markWeCom(sessionId, chat),
     current: currentTarget,
     async archiveSession(message, sessionId) {
       // Archive first: if DSH refuses, the binding must not be cleared.
@@ -723,6 +736,22 @@ export function createBridge(deps: BridgeDeps): Bridge {
       return;
     }
     const command = parseCommand(content);
+    // Explicitly re-entering WeCom: fetch the latest conclusion without adding
+    // a model turn. Checked before armed answers so this phrase never becomes
+    // an unintended answer to a pending question.
+    if (command?.name === 'conclusion') {
+      round.command = 'conclusion';
+      if (command.args.length) await reply(message, round, conclusionUsageText());
+      else await replyLatestConclusion(message, round);
+      rounds.complete(round, 'command');
+      return;
+    }
+    if (!command && isConclusionRequest(content)) {
+      round.command = 'conclusion';
+      await replyLatestConclusion(message, round);
+      rounds.complete(round, 'command');
+      return;
+    }
     // A person who tapped 「自己回答」 is answering with this very message —
     // unless they chose to send a command instead, which drops the intent.
     const armed = interactions.takeArmed(message.chat, message.user);
@@ -743,6 +772,27 @@ export function createBridge(deps: BridgeDeps): Bridge {
       return;
     }
     await submitPrompt(message, round, content);
+  }
+
+  /** `补结论` / `/conclusion`: re-deliver the newest visible assistant text; never call the model. */
+  async function replyLatestConclusion(message: InboundMessage, round: Round): Promise<void> {
+    const target = await currentTarget(message);
+    if (closed) return;
+    if (!target.sessionId) {
+      await reply(message, round, target.binding ? noConclusionText() : adminUnassignedText());
+      return;
+    }
+    // The person explicitly came back to WeCom for this Session: even under
+    // `部分接收`, the retrieved conclusion and next results go to this chat.
+    activity.markWeCom(target.sessionId, message.chat);
+    let latest: string | undefined;
+    try {
+      latest = await findLatestAssistantReply(ctx, target.sessionId);
+    } catch {
+      journal.write({ event: 'wecom.conclusion.failed', level: 'warn', sessionId: target.sessionId, chatId: message.chat });
+    }
+    if (closed) return;
+    await reply(message, round, latest ?? noConclusionText());
   }
 
   /** The message that follows a tap on 「自己回答」: a free-text answer, never a prompt. */
@@ -775,6 +825,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
     }
     const answers = state.questions.flatMap(question => done.filter(item => item.id === question.id));
     const result = await state.submit({ answers });
+    if (result !== 'closed') activity.markWeCom(state.sessionId, message.chat);
     await reply(message, round, result === 'closed' ? interactionIgnoredText()
       : result === 'submitted' ? interactionSubmittedText('question') : title('✅', '答案已提交给 DSH'));
   }
@@ -804,6 +855,22 @@ export function createBridge(deps: BridgeDeps): Bridge {
     if (closed) return [];
     notify(chats, sessionErrorNotice(sessionId, info.title, info.workspace), 'session-error', { sessionId, sessionTitle: info.title });
     return chats;
+  }
+
+  /**
+   * Every committed user message identifies its side: a `rpcId` registered by
+   * one of our pending rounds is a WeCom prompt, anything else is a DSH-side
+   * prompt that took the Session over. Notices are routed at turn end, so a
+   * queued WeCom prompt does not divert the desktop turn already running.
+   */
+  function onSessionEvent(session: SessionHandle, event: SessionEvent): void {
+    if (closed || event.type !== 'user/message') return;
+    const source = event.data?.source as { readonly kind?: unknown; readonly rpcId?: unknown } | undefined;
+    if (source?.kind !== 'user') return;
+    const chat = typeof source.rpcId === 'string' ? rounds.weComChat(source.rpcId, session.id) : undefined;
+    if (chat) activity.markWeCom(session.id, chat);
+    else activity.markDesktop(session.id);
+    journal.write({ event: 'activity.channel', sessionId: session.id, channel: chat ? 'wecom' : 'desktop', ...(chat ? { chat } : {}) });
   }
 
   /** One authorized chat of a share candidate list: the note is its display name. */
@@ -1018,6 +1085,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
       if (permitted && state.active() && !closed) {
         const verdict = event.action === 'approve' ? 'allowed-once' : 'rejected';
         const submission = await state.submit(verdict);
+        if (submission !== 'closed') activity.markWeCom(state.sessionId, event.chatId);
         outcome = submission === 'closed' ? 'ignored' : verdict;
       }
     }
@@ -1163,6 +1231,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
       return;
     }
     const submission = await state.submit({ answers: plan.answers });
+    if (submission !== 'closed') activity.markWeCom(state.sessionId, event.chatId);
     const outcome = submission === 'closed' ? 'ignored' : 'answered';
     journal.write({ event: 'dsh.question.answer', ...meta, source: 'card', sessionId: state.sessionId, questionId: questions[0]?.id, outcome, ...(outcome === 'answered' ? { answer: plan.summary } : {}) });
     await settleCard(frame, event.chatId, meta, questionSettledCards(outcome, plan.summary, event.taskId, cards.recall(event.taskId)));
@@ -1440,7 +1509,7 @@ export function createBridge(deps: BridgeDeps): Bridge {
   }
 
   return {
-    start, handleFrame, whenIdle, onTurnEnd, onQuestion, onApproval, onSessionError, shareReply, directory, observations, rounds,
+    start, handleFrame, whenIdle, onTurnEnd, onQuestion, onApproval, onSessionError, onSessionEvent, shareReply, directory, observations, rounds,
     adminSelections: () => selection.entries()
       .filter(entry => entry.chat === entry.user && policy.isAdmin(entry.user))
       .map(entry => ({ user: entry.user, sessionId: entry.sessionId })),

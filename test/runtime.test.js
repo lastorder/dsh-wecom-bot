@@ -356,6 +356,76 @@ test('a finished turn reaches the conversation bound to the Session and lands in
   assert.deepEqual(client.sends.map(send => send.chat), ['alice']);
   await runtime.stop();}));
 
+test('partial reception follows committed WeCom prompts and DSH-side takeover, and 补结论 switches back without a new turn', () => withHome(async () => {
+  const { ctx } = hostWithServices();
+  const client = fakeClient();
+  const journal = memoryJournal();
+  const runtime = createRuntime({ ctx, journal, log: silent, config: Config({ botId: 'bot' }), createClient: () => client });
+  await runtime.start();
+  await runtime.store.load();
+  await runtime.store.create('user', 'alice', { groupId: 'default' });
+  await runtime.store.setNotifyMode('alice', 'interactive');
+  client.emit('authenticated');
+  client.emit('message', frame('build it', { chat: 'alice', user: 'alice' }));
+  await until(() => ctx.prompts.length > 0);
+  const first = ctx.prompts.at(-1);
+  const sessionId = first.sessionId;
+  const emptySession = { id: sessionId, snapshotEvents: () => [] };
+  // DSH commits the user message before the turn finishes; only the pending
+  // WeCom request's rpcId identifies it as coming from this plugin.
+  ctx.handlers.get('session/event')(emptySession, {
+    type: 'user/message', seq: 1, time: 1000, data: { source: { kind: 'user', rpcId: first.requestId } },
+  });
+  const firstEnd = finishedSession(sessionId, { promptIds: [first.requestId], text: '企微收到的结论' });
+  ctx.handlers.get('session/event')(firstEnd.session, firstEnd.end);
+  await until(() => client.sends.length > 0);
+  assert.deepEqual(client.sends.map(send => send.chat), ['alice']);
+  assert.match(client.sends[0].body.markdown.content, /企微收到的结论/);
+
+  // A DSH-page prompt (any user/message whose rpcId is not a pending WeCom
+  // round) means the computer has taken over: the result is not duplicated.
+  ctx.handlers.get('session/event')(emptySession, {
+    type: 'user/message', seq: 10, time: 2000, data: { source: { kind: 'user', rpcId: 'desktop-rpc-id' } },
+  });
+  const sendsBeforeDesktop = client.sends.length;
+  const deskEventsBefore = journal.find('dsh.turn.end').length;
+  ctx.handlers.get('session/event')(firstEnd.session, { type: 'turn/end', seq: 20, time: 5000, data: { turn: 2, reason: { kind: 'completed' } } });
+  await until(() => journal.find('dsh.turn.end').length > deskEventsBefore);
+  await settle();
+  assert.equal(client.sends.length, sendsBeforeDesktop, 'desktop takeover suppresses the duplicate WeCom result');
+
+  // 补结论 reads the newest visible assistant text from the live Session and
+  // answers passively; it neither calls the model nor gets filtered out.
+  ctx.liveSessions.set(sessionId, {
+    id: sessionId,
+    snapshotEvents: () => [
+      { type: 'assistant/message', seq: 2, time: 1001, data: { message: { id: 'm-1', role: 'assistant', content: [{ type: 'reasoning', text: '内部推理' }, { type: 'text', text: '企微收到的结论' }] } } },
+    ],
+  });
+  const promptsBeforeConclusion = ctx.prompts.length;
+  const repliesBeforeConclusion = client.replies.length;
+  client.emit('message', frame('补结论', { chat: 'alice', user: 'alice' }));
+  await until(() => client.replies.length > repliesBeforeConclusion && /企微收到的结论/.test(client.replies.at(-1).content ?? ''));
+  assert.equal(client.replies.at(-1).content.includes('内部推理'), false);
+  assert.equal(ctx.prompts.length, promptsBeforeConclusion, 'retrieval does not call the model');
+  assert.equal(client.sends.length, sendsBeforeDesktop, 'it is a passive reply, not a proactive notice');
+
+  // The conclusion request reclaimed this chat for WeCom: the next turn goes back there.
+  client.emit('message', frame('继续处理', { chat: 'alice', user: 'alice' }));
+  await until(() => ctx.prompts.length > promptsBeforeConclusion);
+  const second = ctx.prompts.at(-1);
+  assert.equal(second.sessionId, sessionId);
+  ctx.handlers.get('session/event')(emptySession, {
+    type: 'user/message', seq: 21, time: 3000, data: { source: { kind: 'user', rpcId: second.requestId } },
+  });
+  const secondEnd = finishedSession(sessionId, { turn: 3, promptIds: [second.requestId], text: '企微继续后的结论' });
+  ctx.handlers.get('session/event')(secondEnd.session, secondEnd.end);
+  await until(() => client.sends.length > sendsBeforeDesktop);
+  assert.equal(client.sends.at(-1).chat, 'alice');
+  assert.match(client.sends.at(-1).body.markdown.content, /企微继续后的结论/);
+  await runtime.stop();
+}));
+
 function replyEvents(messageId, content) {
   return [
     { type: 'turn/start', seq: 1, time: 1000, data: { turn: 1 } },

@@ -115,6 +115,12 @@ const lastReply = h => h.client.replies.at(-1)?.content ?? '';
 /** The last card WeCom would show, whether it was the passive reply or a push. */
 const lastCard = h => h.client.cards.at(-1)?.card;
 const sentChats = h => h.client.sends.map(send => send.chat);
+/** A committed user/message event: a pending WeCom request or a DSH-side prompt. */
+const userEvent = rpcId => ({
+  type: 'user/message', seq: 1, time: 1,
+  data: { content: [{ type: 'text', text: 'hi' }], source: rpcId ? { kind: 'user', rpcId } : { kind: 'user' } },
+});
+const sessionRef = id => ({ id, snapshotEvents: () => [] });
 
 test('an authorized member gets a Session in their group Workspace on first contact', async () => {
   const h = await harness();
@@ -589,16 +595,38 @@ test('every person decides their own notices: 完全不接收 silences own sessi
   h.stop();
 });
 
-test('部分接收 keeps questions and approvals (even own bound session), drops results and errors', async () => {
+test('部分接收 returns results to an active WeCom chat, stays quiet after desktop takeover, and always keeps questions/approvals', async () => {
   const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'alice']] });
   h.client.emit('authenticated');
   await h.send('hi', { chat: 'alice', user: 'alice' });
   await h.store.setNotifyMode('alice', 'interactive');
   await h.store.setNotifyMode('root', 'interactive');
-  assert.deepEqual(await h.endTurn('session-created-1', { text: '结果' }), [], '本轮结果不推');
-  assert.deepEqual(await h.bridge.onSessionError('session-created-1'), [], '会话错误不推');
+  const session = sessionRef('session-created-1');
+  const firstRequest = h.ctx.prompts.at(-1).requestId;
+  // Before any side has taken over, partial reception only carries Q&A.
+  assert.deepEqual(await h.endTurn('session-created-1', { text: '无接管' }), []);
   assert.deepEqual(sentChats(h), []);
 
+  // The WeCom prompt is now committed: its result goes back only to that chat.
+  h.bridge.onSessionEvent(session, userEvent(firstRequest));
+  h.ctx.liveSessions.set('session-created-1', {
+    id: 'session-created-1',
+    snapshotEvents: () => [
+      { type: 'assistant/message', seq: 1, time: 1, data: { message: { id: 'm1', role: 'assistant', content: [{ type: 'text', text: '企业微信本轮结论' }] } } },
+    ],
+  });
+  assert.deepEqual(await h.endTurn('session-created-1', { promptIds: [firstRequest], text: '企业微信本轮结论' }), ['alice']);
+  assert.deepEqual(sentChats(h), ['alice'], 'the active WeCom chat gets it; an interactive admin broadcast does not');
+  assert.match(h.client.sends.at(-1).body.markdown.content, /企业微信本轮结论/);
+
+  // Back at the computer: the same person gets no duplicate result/error.
+  h.bridge.onSessionEvent(session, userEvent('desktop-request-1'));
+  const beforeDesktop = h.client.sends.length;
+  assert.deepEqual(await h.endTurn('session-created-1', { text: '电脑上的结果', promptIds: ['desktop-request-1'] }), []);
+  assert.deepEqual(await h.bridge.onSessionError('session-created-1'), []);
+  assert.equal(h.client.sends.length, beforeDesktop, 'desktop takeover silences result duplicates');
+
+  // Questions and approvals still reach everyone they did before, even while desktop is active.
   let delegated = 0;
   const ask = h.bridge.onQuestion({
     agent: { id: 'session-created-1' },
@@ -625,6 +653,165 @@ test('部分接收 keeps questions and approvals (even own bound session), drops
   assert.equal(await pending, 'unavailable');
   assert.equal(delegated, 1, 'the unanswered question falls back to DSH once');
   assert.equal(fallback, 1, 'the unanswered approval falls back to DSH once');
+
+  // Another WeCom message takes the Session back.
+  const another = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'alice']] });
+  another.client.emit('authenticated');
+  await another.store.setNotifyMode('alice', 'interactive');
+  await another.store.setNotifyMode('root', 'interactive');
+  await another.send('hi', { chat: 'alice', user: 'alice' });
+  const request = another.ctx.prompts.at(-1).requestId;
+  another.bridge.onSessionEvent(sessionRef('session-created-1'), userEvent('desktop-first'));
+  assert.deepEqual(await another.endTurn('session-created-1', { text: '先由电脑接管' }), []);
+  await another.send('继续', { chat: 'alice', user: 'alice' });
+  another.bridge.onSessionEvent(sessionRef('session-created-1'), userEvent(request));
+  assert.deepEqual(await another.endTurn('session-created-1', { promptIds: [request], text: '企微回来了' }), ['alice']);
+  another.stop();
+});
+
+test('部分接收: a queued WeCom prompt does not steal the result of the desktop turn already running', async () => {
+  const h = await harness({}, {}, { members: [['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.store.setNotifyMode('alice', 'interactive');
+  await h.send('开始', { chat: 'alice', user: 'alice' });
+  const session = sessionRef('session-created-1');
+  await h.send('排队进来一条', { chat: 'alice', user: 'alice' });
+  const queuedRequest = h.ctx.prompts.at(-1).requestId;
+  h.bridge.onSessionEvent(session, userEvent('desktop-running'));
+  assert.deepEqual(await h.endTurn('session-created-1', { promptIds: ['desktop-running'], text: '电脑正在跑的这轮' }), [],
+    'a WeCom prompt merely accepted by DSH must not mark itself active before its user/message');
+  h.bridge.onSessionEvent(session, userEvent(queuedRequest));
+  assert.deepEqual(await h.endTurn('session-created-1', { promptIds: [queuedRequest], text: '企微排队消息的结果' }), ['alice']);
+  h.stop();
+});
+
+test('部分接收: answering a question card in WeCom reclaims the Session for the following result', async () => {
+  const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'alice'], ['user', 'root']] });
+  h.client.emit('authenticated');
+  await h.store.setNotifyMode('alice', 'interactive');
+  await h.store.setNotifyMode('root', 'interactive');
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  const session = sessionRef('session-created-1');
+  h.bridge.onSessionEvent(session, userEvent('desktop-rpc'));
+  assert.deepEqual(await h.endTurn('session-created-1', { text: '电脑已接管' }), []);
+  const ask = h.bridge.onQuestion(CHOICE, async () => ({ answers: [] }));
+  await settle();
+  const card = h.client.sends.find(send => send.chat === 'alice').body.template_card;
+  assert.ok(card, 'the interactive member still gets the question card while desktop is active');
+  h.client.emit('event.template_card_event', cardClick(card.task_id, 'opt_1', { chat: 'alice', user: 'alice' }));
+  await ask;
+  await settle();
+  assert.deepEqual(await h.endTurn('session-created-1', { text: '企微回答后的结论' }), ['alice']);
+  assert.equal(h.client.sends.at(-1).chat, 'alice');
+  h.stop();
+});
+
+test('补结论 / /conclusion re-delivers only visible assistant text, starts no model turn, and hands the chat back to WeCom', async () => {
+  const h = await harness({ adminUserIds: ['root'] }, {}, { members: [['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.store.setNotifyMode('alice', 'interactive');
+  await h.store.setNotifyMode('root', 'interactive');
+  await h.send('开始', { chat: 'alice', user: 'alice' });
+  const request = h.ctx.prompts.at(-1).requestId;
+  const session = sessionRef('session-created-1');
+  h.bridge.onSessionEvent(session, userEvent(request));
+  await h.endTurn('session-created-1', { promptIds: [request], text: '较早的结论' });
+
+  h.bridge.onSessionEvent(session, userEvent('desktop-latest'));
+  const sendsAfterDesktop = h.client.sends.length;
+  await h.endTurn('session-created-1', { promptIds: ['desktop-latest'], text: '电脑上的新结论' });
+  assert.equal(h.client.sends.length, sendsAfterDesktop, 'desktop result was not pushed under partial reception');
+  h.ctx.liveSessions.set('session-created-1', {
+    id: 'session-created-1',
+    snapshotEvents: () => [
+      { type: 'assistant/message', seq: 1, time: 1, data: { turn: 1, step: 1, message: { id: 'old', role: 'assistant', content: [{ type: 'text', text: '较早的结论' }] } } },
+      { type: 'assistant/message', seq: 2, time: 2, data: { turn: 2, step: 1, message: { id: 'last', role: 'assistant', content: [
+        { type: 'reasoning', text: '内部推理不可外传' },
+        { type: 'tool-call', name: 'bash' },
+        { type: 'text', text: '电脑上的新结论' },
+        { type: 'text', text: '（含验证码 abc123）' },
+      ] } } },
+      { type: 'assistant/message', seq: 3, time: 3, data: { turn: 2, step: 2, message: { id: 'thought', role: 'assistant', content: [{ type: 'reasoning', text: '只有思考' }] } } },
+    ],
+  });
+
+  const promptsBefore = h.ctx.prompts.length;
+  await h.send('补结论。', { chat: 'alice', user: 'alice' });
+  assert.equal(h.ctx.prompts.length, promptsBefore, '补结论 did not call the model');
+  assert.match(lastReply(h), /电脑上的新结论/);
+  assert.match(lastReply(h), /（含验证码 abc123）/, 'visible text blocks are joined');
+  assert.equal(lastReply(h).includes('内部推理不可外传'), false, 'reasoning never leaves the Session');
+  assert.equal(lastReply(h).includes('较早的结论'), false, 'the newest visible assistant message wins');
+  assert.equal(h.client.sends.length, sendsAfterDesktop, 'retrieval is the passive reply, not another proactive notice');
+
+  // Asking from WeCom explicitly reclaims the Session: the next result comes back here.
+  assert.deepEqual(await h.endTurn('session-created-1', { text: '补结论之后的结果' }), ['alice']);
+  assert.equal(h.client.sends.at(-1).chat, 'alice');
+
+  // Slash spelling and a natural full phrase both work and neither calls the model.
+  await h.ctx.liveSessions.set('session-created-1', { id: 'session-created-1', snapshotEvents: () => [
+    { type: 'assistant/message', seq: 1, time: 1, data: { message: { id: 'x', role: 'assistant', content: [{ type: 'text', text: '别名结论' }] } } },
+  ] });
+  await h.send('/conclusion', { chat: 'alice', user: 'alice' });
+  assert.match(lastReply(h), /别名结论/);
+  await h.send('把最后的结论发给我！', { chat: 'alice', user: 'alice' });
+  assert.match(lastReply(h), /别名结论/);
+  assert.equal(h.ctx.prompts.length, promptsBefore);
+
+  // A sentence merely mentioning the words is an ordinary prompt.
+  await h.send('请帮我润色刚刚的补结论说明', { chat: 'alice', user: 'alice' });
+  assert.equal(h.ctx.prompts.length, promptsBefore + 1, 'non-exact phrases remain prompts');
+  assert.equal(h.ctx.prompts.at(-1).content.at(-1).text, '请帮我润色刚刚的补结论说明');
+  await h.send('/conclusion 多余参数', { chat: 'alice', user: 'alice' });
+  assert.match(lastReply(h), /用法/);
+  assert.equal(h.ctx.prompts.length, promptsBefore + 1, 'bad usage starts no turn');
+  h.stop();
+});
+
+test('补结论 on a Session with no visible assistant text explains that and starts no turn', async () => {
+  const h = await harness({}, {}, { members: [['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  h.ctx.liveSessions.set('session-created-1', { id: 'session-created-1', snapshotEvents: () => [] });
+  const promptsBefore = h.ctx.prompts.length;
+  await h.send('/conclusion', { chat: 'alice', user: 'alice' });
+  assert.match(lastReply(h), /暂时没有可补发的结论/);
+  assert.equal(h.ctx.prompts.length, promptsBefore);
+  h.stop();
+});
+
+test('补结论 on a cold Session scans persistence in windows, skips reasoning, and closes the handle', async () => {
+  const h = await harness({}, {}, { members: [['user', 'alice']] });
+  h.client.emit('authenticated');
+  await h.send('hi', { chat: 'alice', user: 'alice' });
+  h.ctx.liveSessions.set('session-created-1', { id: 'session-created-1', snapshotEvents: () => [] });
+  const events = Array.from({ length: 300 }, (_, index) => ({ type: 'step/start', seq: index + 1, time: 1, data: {} }));
+  events[280] = { type: 'assistant/message', seq: 281, time: 2, data: { message: { id: 'cold', role: 'assistant', content: [
+    { type: 'reasoning', text: '冷会话里的推理' }, { type: 'text', text: '冷会话里的结论' },
+  ] } } };
+  events[299] = { type: 'assistant/message', seq: 300, time: 3, data: { message: { id: 'empty', role: 'assistant', content: [{ type: 'reasoning', text: '只有思考' }] } } };
+  const baseGet = h.ctx.get.bind(h.ctx);
+  const opened = [];
+  h.ctx.get = name => name === 'sessionPersistence' ? {
+    async open(id, access) {
+      const handle = {
+        closed: false,
+        async read(offset = 0, length = 256) { return { events: events.slice(offset, offset + length) }; },
+        async close() { handle.closed = true; },
+      };
+      opened.push({ id, access, handle });
+      return handle;
+    },
+  } : baseGet(name);
+  const promptsBefore = h.ctx.prompts.length;
+  await h.send('补结论', { chat: 'alice', user: 'alice' });
+  assert.match(lastReply(h), /冷会话里的结论/);
+  assert.equal(lastReply(h).includes('冷会话里的推理'), false);
+  assert.equal(lastReply(h).includes('只有思考'), false);
+  assert.equal(h.ctx.prompts.length, promptsBefore);
+  assert.deepEqual(opened.map(item => [item.id, item.access]), [['session-created-1', 'read']]);
+  assert.equal(opened[0].handle.closed, true);
+  h.stop();
 });
 
 test('/notify shows a card in a private chat and saves the chosen mode, text fallback works', async () => {

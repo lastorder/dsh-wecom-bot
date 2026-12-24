@@ -36,6 +36,23 @@ function replyText(events: readonly SessionEvent[], messageId: string): string |
   return undefined;
 }
 
+/** Visible text of the newest finalized assistant message that has any. */
+function latestText(events: readonly SessionEvent[]): string | undefined {
+  for (let index = events.length - 1; index >= 0; index--) {
+    const event = events[index]!;
+    if (event.type !== 'assistant/message') continue;
+    const content = event.data?.message?.content;
+    if (!Array.isArray(content)) continue;
+    const text = content
+      .filter(block => block.type === 'text' && typeof block.text === 'string')
+      .map(block => block.text)
+      .join('')
+      .trim();
+    if (text) return text;
+  }
+  return undefined;
+}
+
 /** The text of assistant message `messageId`, or undefined when the Session log has no such message. */
 export async function findAssistantReply(
   ctx: Pick<HostContext, 'get'>, sessionId: string, messageId: string,
@@ -58,6 +75,39 @@ export async function findAssistantReply(
       const found = replyText(events, messageId);
       if (found !== undefined) return found;
       if (events.length < WINDOW) return undefined;
+    }
+  } finally {
+    await handle.close();
+  }
+}
+
+/**
+ * The most recent visible assistant text of one Session, or undefined when it
+ * has no such reply yet. Used when a WeCom user explicitly asks to retrieve the
+ * last conclusion without starting another turn. The live snapshot is read
+ * first; a cold Session is scanned through DSH's persistence service.
+ */
+export async function findLatestAssistantReply(
+  ctx: Pick<HostContext, 'get'>, sessionId: string,
+): Promise<string | undefined> {
+  try {
+    const live = (ctx.get?.('sessions') as { get?(id: string): unknown } | undefined)?.get?.(sessionId) as LiveSession | undefined;
+    if (live && typeof live.snapshotEvents === 'function') {
+      const found = latestText(live.snapshotEvents());
+      if (found !== undefined) return found;
+    }
+  } catch {
+    // A Session that cannot be read live falls through to persistence.
+  }
+  const persistence = ctx.get?.('sessionPersistence') as Persistence | undefined;
+  if (!persistence || typeof persistence.open !== 'function') return undefined;
+  const handle = await persistence.open(sessionId, 'read');
+  try {
+    let latest: string | undefined;
+    for (let from = 0; ; from += WINDOW) {
+      const { events } = await handle.read(from, WINDOW);
+      latest = latestText(events) ?? latest;
+      if (events.length < WINDOW) return latest;
     }
   } finally {
     await handle.close();

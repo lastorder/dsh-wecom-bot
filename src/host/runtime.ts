@@ -1,5 +1,6 @@
 import { join } from 'node:path';
 import { WSClient } from '@wecom/aibot-node-sdk';
+import { createActivityTracker } from './activity.js';
 import { createCardMemory } from './bridge/card-memory.js';
 import { createBridge, type Bridge, type BridgeClient } from './bridge/index.js';
 import { adminGrantedNotice, authorizedNotice, groupAssignedNotice } from './bridge/notices.js';
@@ -162,6 +163,8 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
   let bridge: Bridge | undefined;
   let stopBridge: (() => void) | undefined;
+  /** Host-lifetime: which side is handling each Session survives a bridge rebuild. */
+  const activity = createActivityTracker();
   const interactionTransport = createInteractionTransport({
     ctx, journal,
     async onQuestion(request, delivery) {
@@ -282,6 +285,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
       ctx, client, settings, router, log, journal, observations, rounds, catalogs, contexts, status, scrub,
       ops: sessionOps, workspaces, cards,
       titles,
+      activity,
       brokeredInteractions: Boolean(interactionTransport), notificationOnly: !interactionTransport,
     });
     stopBridge = created.start();
@@ -322,6 +326,7 @@ export function createRuntime(options: RuntimeOptions): Runtime {
 
   function onSessionEvent(session: SessionHandle, event: SessionEvent): void {
     if (disposed) return;
+    bridge?.onSessionEvent(session, event);
     if (event.type === 'session/title') catalogs.invalidate();
     if (event.type === 'turn/end') void onTurnEnd(session, event);
   }
