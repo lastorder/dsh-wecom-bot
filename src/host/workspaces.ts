@@ -4,7 +4,7 @@ import {
   PLUGIN_WORKSPACE_DIRECTORY, PLUGIN_WORKSPACE_TITLE, type WorkspaceOption,
 } from '../shared/protocol.js';
 import { normalizePath } from './config.js';
-import type { WorkspaceRegistry } from './dsh.js';
+import type { WorkspaceEntity, WorkspaceRegistry } from './dsh.js';
 
 /**
  * The Workspace every new WeCom Session is created in.
@@ -54,6 +54,19 @@ export interface WorkspaceServiceOptions {
 export function createWorkspaceService(options: WorkspaceServiceOptions): WorkspaceService {
   const cache = new Map<string, WorkspaceRef>();
 
+  /** DSH 0.4 stores a Workspace directory on its default Environment. */
+  function workspacePath(found: WorkspaceRegistry | undefined, workspace: WorkspaceEntity): string | undefined {
+    if (typeof workspace.path === 'string') return workspace.path;
+    const environmentId = workspace.defaultEnvironmentId;
+    if (!environmentId) return undefined;
+    try {
+      const path = found?.environments?.mainDirectory(environmentId);
+      return typeof path === 'string' ? path : undefined;
+    } catch {
+      return undefined;
+    }
+  }
+
   function registry(): WorkspaceRegistry | undefined {
     const found = options.registry();
     return found && typeof found.create === 'function' ? found : undefined;
@@ -62,11 +75,13 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): Worksp
   /** Registered entity whose canonical path matches, if any. */
   function registered(ref: { path: string }): WorkspaceRef | undefined {
     const target = normalizePath(ref.path);
-    for (const workspace of registry()?.list() ?? []) {
-      if (normalizePath(workspace.path) === target) {
+    const found = registry();
+    for (const workspace of found?.list() ?? []) {
+      const path = workspacePath(found, workspace);
+      if (path && normalizePath(path) === target) {
         return {
-          id: String(workspace.id), path: workspace.path, title: workspace.title,
-          pluginOwned: normalizePath(workspace.path) === normalizePath(options.defaultPath),
+          id: String(workspace.id), path, title: workspace.title,
+          pluginOwned: normalizePath(path) === normalizePath(options.defaultPath),
           registered: true,
         };
       }
@@ -131,7 +146,7 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): Worksp
       try {
         const workspace = await found.create(canonicalPath, pluginOwned ? PLUGIN_WORKSPACE_TITLE : undefined);
         const ref: WorkspaceRef = {
-          id: String(workspace.id), path: workspace.path, title: workspace.title,
+          id: String(workspace.id), path: workspacePath(found, workspace) ?? canonicalPath, title: workspace.title,
           pluginOwned, registered: true,
         };
         cache.set(target, ref);
@@ -179,13 +194,15 @@ export function createWorkspaceService(options: WorkspaceServiceOptions): Worksp
       // Archived Sessions keep their Workspace assignment but can never
       // notify anybody, so the page counts and shows only live ones.
       const archived = new Set(found.archivedSessionIds ?? []);
-      return found.list().map(workspace => {
+      return found.list().flatMap(workspace => {
+        const path = workspacePath(found, workspace);
+        if (!path) return [];
         const active = workspace.sessionIds.filter(id => !archived.has(id));
         return {
           id: String(workspace.id),
-          path: workspace.path,
+          path,
           title: workspace.title,
-          pluginOwned: owned(workspace.path),
+          pluginOwned: owned(path),
           sessionCount: active.length,
           archivedSessionCount: workspace.sessionIds.length - active.length,
         };

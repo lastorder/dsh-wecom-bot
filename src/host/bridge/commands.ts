@@ -170,6 +170,9 @@ export async function createSessionForAdmin(
   input: { readonly chat: string; readonly user: string; readonly workspace: string; readonly roundId?: string },
   current: () => boolean = () => true,
 ): Promise<{ readonly sessionId: string; readonly workspaceTitle: string } | undefined> {
+  if (typeof input.workspace !== 'string') {
+    throw new Error('Workspace 信息无效，请重新发送 /new');
+  }
   const created = await services.ops.create({ workspace: input.workspace });
   if (!current()) return undefined;
   services.selection.set(input.chat, input.user, created.sessionId);
