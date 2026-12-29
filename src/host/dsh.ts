@@ -283,9 +283,15 @@ export interface SettingsService {
 
 export interface WorkspaceEntity {
   readonly id: string;
-  readonly path: string;
+  /** Present on older DSH versions. Newer versions derive it from the environment. */
+  readonly path?: string;
+  readonly defaultEnvironmentId?: string;
   readonly title: string;
   readonly sessionIds: readonly string[];
+}
+
+export interface WorkspaceEnvironmentStore {
+  mainDirectory(id: string): string;
 }
 
 export interface WorkspaceRegistry {
@@ -297,6 +303,7 @@ export interface WorkspaceRegistry {
   resolveByPath(path: string): Promise<WorkspaceEntity | undefined>;
   readonly archivedSessionIds: readonly string[];
   readonly pinnedSessionIds: readonly string[];
+  readonly environments?: WorkspaceEnvironmentStore;
 }
 
 export interface Logger {
