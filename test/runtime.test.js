@@ -237,7 +237,7 @@ test('the store route creates groups, authorizes senders and validates every edi
     const moved = await route.fetch(post([{ op: 'group.update', id: 'default', patch: { workspace: home } }]));
     assert.equal(moved.status, 200);
     assert.equal((await moved.json()).routing.groups[0].workspacePath, home);
-    assert.equal(ctx.registry.rows.at(-1).path, home, 'the Workspace was registered on demand');
+    assert.equal(ctx.registry.directoryOf(ctx.registry.rows.at(-1)), home, 'the Workspace was registered on demand');
 
     // A second group, and a member moved into it.
     const grouped = await route.fetch(post([{ op: 'group.add', name: '朋友' }]));
@@ -917,7 +917,7 @@ test('a moved administrator loses both the persisted Session and the temporary s
   client.emit('message', frame('after the move'));
   assert.ok(await until(() => ctx.prompts.length > 0));
   const created = ctx.creates[0];
-  assert.equal(ctx.registry.list().find(row => row.id === created.workspaceId).path, path);
+  assert.equal(ctx.registry.directoryOf(ctx.registry.list().find(row => row.id === created.workspaceId)), path);
   assert.equal(created.agentPreset, 'ptc');
   assert.equal(ctx.prompts[0].sessionId, 'session-created-1', 'not the formerly switched s1');
   assert.equal(runtime.store.label('user:alice'), '爱丽丝');
@@ -951,7 +951,7 @@ test('a Workspace edit invalidates first-Session creation even when the binding 
   client.emit('message', frame('in the new Workspace'));
   assert.ok(await until(() => ctx.prompts.length > 0));
   const created = ctx.creates.at(-1);
-  assert.equal(ctx.registry.list().find(row => row.id === created.workspaceId).path, path);
+  assert.equal(ctx.registry.directoryOf(ctx.registry.list().find(row => row.id === created.workspaceId)), path);
   assert.equal(ctx.prompts[0].sessionId, 'session-created-2');
   await runtime.stop();
 }));

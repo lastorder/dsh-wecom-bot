@@ -120,8 +120,27 @@ export const fakeModelCatalog = {
   failures: [],
 };
 
-export function fakeWorkspaceRegistry(workspaces = [], archived = [], pinned = []) {
-  const rows = workspaces.map(workspace => ({ sessionIds: [], ...workspace }));
+/**
+ * A Workspace registry. `shape` picks what a Workspace looks like:
+ * `'path'` is DSH before 0.4 (`workspace.path`), `'environment'` is DSH 0.4,
+ * where the directory lives on the Workspace's default Environment and is read
+ * through `registry.environments.mainDirectory(id)`. The suite runs in the
+ * first shape by default; `WECOM_TEST_WORKSPACE_SHAPE=environment` runs all of
+ * it in the second.
+ */
+export function fakeWorkspaceRegistry(workspaces = [], archived = [], pinned = [], shape = process.env.WECOM_TEST_WORKSPACE_SHAPE ?? 'path') {
+  const modern = shape === 'environment';
+  const directories = new Map();
+  const toRow = workspace => {
+    const row = { sessionIds: [], ...workspace };
+    if (!modern || row.path === undefined) return row;
+    const { path, ...rest } = row;
+    const environmentId = `env-${rest.id}`;
+    directories.set(environmentId, path);
+    return { ...rest, defaultEnvironmentId: environmentId };
+  };
+  const directoryOf = row => (modern ? directories.get(row.defaultEnvironmentId) : row.path) ?? row.path;
+  const rows = workspaces.map(toRow);
   const archivedCalls = [];
   return {
     rows,
@@ -130,18 +149,29 @@ export function fakeWorkspaceRegistry(workspaces = [], archived = [], pinned = [
       archivedCalls.push({ sessionId, options });
       if (!archived.includes(sessionId)) archived.push(sessionId);
     },
+    /** The directory of one row, whichever shape the registry has. */
+    directoryOf,
     list: () => rows,
     get: id => rows.find(row => row.id === id),
     async create(path, title) {
-      const found = rows.find(row => row.path === path);
+      const found = rows.find(row => directoryOf(row) === path);
       if (found) return found;
-      const created = { id: `w${rows.length + 1}`, path, title: title ?? path.split('/').pop(), sessionIds: [] };
+      const created = toRow({ id: `w${rows.length + 1}`, path, title: title ?? path.split('/').pop(), sessionIds: [] });
       rows.push(created);
       return created;
     },
-    async resolveByPath(path) { return rows.find(row => row.path === path); },
+    async resolveByPath(path) { return rows.find(row => directoryOf(row) === path); },
     archivedSessionIds: archived,
     pinnedSessionIds: pinned,
+    // Like DSH 0.4 only: an older registry has no environments table.
+    ...(modern ? {
+      environments: {
+        mainDirectory(id) {
+          if (!directories.has(id)) throw new Error(`unknown environment ${id}`);
+          return directories.get(id);
+        },
+      },
+    } : {}),
   };
 }
 
@@ -164,7 +194,7 @@ export function fakeWorkspaceRegistry(workspaces = [], archived = [], pinned = [
 export function fakeHost({
   sessions, workspaces, archived = [], pinned = [], defaultModel, compactResult, compactError,
   compactScope = 'preset', sessionTitle = true, permissionPresets = true, permissionError,
-  fileUploads = true, listContext = false,
+  fileUploads = true, listContext = false, workspaceShape,
 } = {}) {
   const handlers = new Map();
   const prompts = [];
@@ -188,7 +218,7 @@ export function fakeHost({
     { sessionId: 's1', updatedAt: 200, running: false, blank: false, cwd: '/w/alpha', projections: { values: { title: 'Alpha 任务' } } },
     { sessionId: 's2', updatedAt: 100, running: true, blank: false, cwd: '/w/beta', projections: { values: { title: 'Beta 任务' } } },
   ];
-  const registry = workspaces === undefined ? undefined : fakeWorkspaceRegistry(workspaces, archived, pinned);
+  const registry = workspaces === undefined ? undefined : fakeWorkspaceRegistry(workspaces, archived, pinned, workspaceShape);
   const defaultModelService = {
     currentSelection: () => ({ ...currentDefault }),
     async saveSelection(next) { defaultSaves.push({ ...next }); currentDefault = { ...next }; },
@@ -311,7 +341,7 @@ export function fakeHost({
       async create(request) {
         creates.push(request);
         const workspace = request.workspaceId ? registry?.get(request.workspaceId) : undefined;
-        const cwd = workspace?.path ?? request.cwd;
+        const cwd = (workspace && registry.directoryOf(workspace)) ?? request.cwd;
         const sessionId = `session-created-${creates.length}`;
         rows.push({ sessionId, updatedAt: Date.now(), running: false, blank: true, cwd, projections: { values: { title: null } } });
         if (workspace) workspace.sessionIds.push(sessionId);

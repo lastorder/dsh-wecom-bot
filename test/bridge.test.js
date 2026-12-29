@@ -1,7 +1,7 @@
 import test from 'node:test';
 import assert from 'node:assert/strict';
 import { mkdirSync } from 'node:fs';
-import { readFile } from 'node:fs/promises';
+import { mkdir, readFile } from 'node:fs/promises';
 import { join } from 'node:path';
 import { createBridge } from '../dist/host/bridge/index.js';
 import { createCatalogService } from '../dist/host/catalog.js';
@@ -127,7 +127,7 @@ test('an authorized member gets a Session in their group Workspace on first cont
   await h.send('你好');
   assert.equal(h.ctx.creates.length, 1, 'exactly one DSH Session was created');
   const workspace = h.ctx.registry.list()[0];
-  assert.equal(workspace.path, TEST_WORKSPACE_PATH, 'created in the plugin Workspace directory');
+  assert.equal(h.ctx.registry.directoryOf(workspace), TEST_WORKSPACE_PATH, 'created in the plugin Workspace directory');
   assert.equal(workspace.title, '企业微信');
   assert.equal(h.ctx.creates[0].workspaceId, workspace.id, 'attached by Workspace id');
   assert.equal(h.ctx.prompts.at(-1).sessionId, 'session-created-1');
@@ -1064,6 +1064,27 @@ test('/new is administrator-only, creates a Session and switches to it', async (
   await h.send('开始吧', { chat: 'root', user: 'root' });
   assert.equal(h.ctx.prompts.at(-1).sessionId, 'session-created-1');
   h.stop();
+});
+
+test('/new on DSH 0.4 (directory on the Workspace Environment) keeps the next message on the new Session', async () => {
+  // The registry hands out Workspaces without `path`; the plugin must read the
+  // directory from the default Environment or the scope check forgets the
+  // selection and the next message is answered 「尚未加入分组或选择会话」.
+  await mkdir(TEST_WORKSPACE_PATH, { recursive: true });
+  for (const adminWorkspaces of [[], [TEST_WORKSPACE_PATH]]) {
+    const h = await harness({ adminUserIds: ['root'], adminWorkspaces }, {
+      workspaceShape: 'environment',
+      workspaces: [{ id: 'w1', path: TEST_WORKSPACE_PATH, title: '企业微信' }],
+    }, { members: [['user', 'alice']] });
+    await h.send('/new', { chat: 'root', user: 'root' });
+    assert.match(lastReply(h), /已创建并切换到新会话/, JSON.stringify(adminWorkspaces));
+    const workspace = h.ctx.registry.list()[0];
+    assert.equal('path' in workspace, false, 'a 0.4 Workspace has no path');
+    assert.equal(h.ctx.creates[0].workspaceId, workspace.id);
+    await h.send('开始吧', { chat: 'root', user: 'root' });
+    assert.equal(h.ctx.prompts.at(-1)?.sessionId, 'session-created-1', JSON.stringify(adminWorkspaces));
+    h.stop();
+  }
 });
 
 test('the group model is installed on a new Session and the DSH default is restored', async () => {

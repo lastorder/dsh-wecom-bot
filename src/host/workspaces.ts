@@ -4,7 +4,8 @@ import {
   PLUGIN_WORKSPACE_DIRECTORY, PLUGIN_WORKSPACE_TITLE, type WorkspaceOption,
 } from '../shared/protocol.js';
 import { normalizePath } from './config.js';
-import type { WorkspaceEntity, WorkspaceRegistry } from './dsh.js';
+import type { WorkspaceRegistry } from './dsh.js';
+import { workspacePath } from './workspace-path.js';
 
 /**
  * The Workspace every new WeCom Session is created in.
@@ -53,19 +54,6 @@ export interface WorkspaceServiceOptions {
 
 export function createWorkspaceService(options: WorkspaceServiceOptions): WorkspaceService {
   const cache = new Map<string, WorkspaceRef>();
-
-  /** DSH 0.4 stores a Workspace directory on its default Environment. */
-  function workspacePath(found: WorkspaceRegistry | undefined, workspace: WorkspaceEntity): string | undefined {
-    if (typeof workspace.path === 'string') return workspace.path;
-    const environmentId = workspace.defaultEnvironmentId;
-    if (!environmentId) return undefined;
-    try {
-      const path = found?.environments?.mainDirectory(environmentId);
-      return typeof path === 'string' ? path : undefined;
-    } catch {
-      return undefined;
-    }
-  }
 
   function registry(): WorkspaceRegistry | undefined {
     const found = options.registry();

@@ -4,7 +4,8 @@ import {
   type CatalogGroup, type CatalogSession, type ContextUsage, type HiddenSelection, type ModelSelection,
   type PermissionMode, type SessionCatalogView,
 } from '../shared/protocol.js';
-import type { SessionSummary, WorkspaceEntity, WorkspaceRegistry } from './dsh.js';
+import type { SessionSummary, WorkspaceRegistry } from './dsh.js';
+import { workspacePath } from './workspace-path.js';
 
 /**
  * Session catalog: the DSH Session list grouped the way the DSH sidebar
@@ -39,19 +40,6 @@ export interface SessionCatalog {
 
 export const UNGROUPED_TITLE = '未分组';
 const DEFAULT_WORKSPACE_DIRECTORY = 'default-workspace';
-
-/** DSH 0.4 stores a Workspace directory on its default Environment. */
-function workspacePath(registry: WorkspaceRegistry, workspace: WorkspaceEntity): string | undefined {
-  if (typeof workspace.path === 'string') return workspace.path;
-  const environmentId = workspace.defaultEnvironmentId;
-  if (!environmentId) return undefined;
-  try {
-    const path = registry.environments?.mainDirectory(environmentId);
-    return typeof path === 'string' ? path : undefined;
-  } catch {
-    return undefined;
-  }
-}
 
 export function workspaceDisplayTitle(title: string | undefined, path: string): string {
   const trimmed = title?.trim();
